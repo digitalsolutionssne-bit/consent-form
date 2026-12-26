@@ -11,7 +11,7 @@
 - **Dev Environment (`digitalsolutionssne@gmail.com` / `digitalsolutionssne-bit`):**
   - GitHub Repo: `https://github.com/digitalsolutionssne-bit/consent-form-dev` (`dev` remote)
   - GitHub Pages (Failover): `https://digitalsolutionssne-bit.github.io/consent-form-dev/`
-  - Google AI Studio (Primary): `https://consent-form-dev.ai.studio/` (App UUID: `2c06f8a7-66c0-40f2-b82b-8e4d21d0559f`)
+  - Google AI Studio (Primary): `https://consent-form-dev.ai.studio/` (App UUID: `9a0feee1-74a6-40ab-a438-cafd4d88e51c`)
   - Cloudflare Worker (Stable Single-Origin Reverse Proxy + Webhook + FSM): `https://consent-form-dev.digitalsolutionssne.workers.dev`
   - Cloudflare D1 Database: `consent-form-dev-db` (`9fe95ef8-892d-4f25-8c2a-251012a03217`)
   - Drive Root Folder (`ConsentForm_Dev`): `1a7JojleKBSkOo0bwXmpTp5gOWxex5sEp`
