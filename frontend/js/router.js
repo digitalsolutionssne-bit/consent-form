@@ -14,13 +14,25 @@ function updateNavChrome(routeKey, isPublic = false) {
   const mobileNav = document.getElementById('mobile-nav');
   const userArea = document.getElementById('nav-user-area');
   const userBadge = document.getElementById('nav-user-badge');
+  const livePill = document.getElementById('live-presence-pill');
 
   const loggedIn = Boolean(AppState.user) && !isPublic;
-  desktopNav?.classList.toggle('hidden', !loggedIn);
-  if (loggedIn) desktopNav?.classList.add('md:flex');
-  mobileNav?.classList.toggle('hidden', !loggedIn);
-  userArea?.classList.toggle('hidden', !loggedIn);
-  if (loggedIn) userArea?.classList.add('flex');
+  if (desktopNav) {
+    desktopNav.classList.add('hidden');
+    desktopNav.classList.toggle('md:flex', loggedIn);
+    desktopNav.classList.toggle('md:hidden', !loggedIn);
+  }
+  if (mobileNav) {
+    mobileNav.classList.toggle('hidden', !loggedIn);
+  }
+  if (userArea) {
+    userArea.classList.toggle('hidden', !loggedIn);
+    userArea.classList.toggle('flex', loggedIn);
+  }
+  if (livePill && !loggedIn) {
+    livePill.classList.add('hidden');
+    livePill.classList.remove('inline-flex');
+  }
   if (userBadge && AppState.user) {
     userBadge.textContent = `${AppState.user.name} (${AppState.user.role})`;
   }

@@ -1178,7 +1178,7 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
 
   await env.DB.prepare(
     `UPDATE sessions
-     SET status = ?, consent_outcome = ?, has_alert_flag = ?, alert_summary = ?, confirmed_at = ?, last_wamid = ?, updated_at = ?
+     SET status = ?, consent_outcome = ?, has_alert_flag = ?, alert_summary = ?, error_code = '', error_message = '', confirmed_at = ?, last_wamid = ?, updated_at = ?
      WHERE id = ?`
   ).bind(finalStatus, evalRes.consentOutcome, evalRes.hasAlertFlag, evalRes.alertSummary, ts, wamid || session.last_wamid || '', ts, sessionId).run();
 

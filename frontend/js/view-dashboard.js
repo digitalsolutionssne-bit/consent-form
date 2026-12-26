@@ -309,7 +309,9 @@ export async function renderFormAnalytics(container, formId) {
                       </div>
                     </div>
                   `;
-                }).join('') : `<p class="text-xs text-slate-400 italic">Open-ended / media responses (${qs.totalAnswered} recorded — view in table below).</p>`}
+                }).join('') : qs.totalAnswered === 0
+                  ? `<p class="text-xs text-slate-400 italic">No responses recorded yet.</p>`
+                  : `<p class="text-xs text-slate-400 italic">Open-ended / media responses (${qs.totalAnswered} recorded — view in table below).</p>`}
               </div>
             </div>
           `;
@@ -383,7 +385,7 @@ export async function renderFormAnalytics(container, formId) {
           </td>
           <td class="px-4 py-3">
             ${statusBadge(s.status)}
-            ${s.error_message ? `<div class="mt-1 text-[10px] text-rose-500 max-w-[180px] truncate" title="${escapeHtml(s.error_message)}">${escapeHtml(s.error_message)}</div>` : ''}
+            ${s.status === 'failed' && s.error_message ? `<div class="mt-1 text-[10px] text-rose-500 max-w-[180px] truncate" title="${escapeHtml(s.error_message)}">${escapeHtml(s.error_message)}</div>` : ''}
           </td>
           <td class="px-4 py-3">
             ${s.has_alert_flag ? `<span class="inline-block px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold text-[11px]">⚠ ${escapeHtml(s.alert_summary)}</span>` : '<span class="text-slate-400">—</span>'}

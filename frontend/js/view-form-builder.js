@@ -27,8 +27,8 @@ export function renderFormBuilder(container) {
         type: 'consent',
         shortLabel: 'Consent Decision',
         prompt: 'Do you give consent for your child to participate in this activity?',
-        options: ['Yes, I Consent', 'No, I Decline'],
-        flagOnValues: ['No, I Decline'],
+        options: ['Yes - I Consent', 'No - I Decline'],
+        flagOnValues: ['No - I Decline'],
         showIf: null
       },
       {
@@ -38,7 +38,7 @@ export function renderFormBuilder(container) {
         prompt: 'Does your child have any food allergies or medical conditions we should note?',
         options: ['No', 'Yes'],
         flagOnValues: ['Yes'],
-        showIf: { questionId: 'q1', equals: 'Yes, I Consent' }
+        showIf: { questionId: 'q1', equals: 'Yes - I Consent' }
       },
       {
         id: 'q3',
