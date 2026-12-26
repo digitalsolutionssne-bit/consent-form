@@ -22,9 +22,12 @@ function updatePresencePill(count, mode = 'live') {
   pill.classList.remove('hidden');
   pill.classList.add('inline-flex');
   if (mode === 'live') {
-    txt.textContent = `${Math.max(1, Number(count || 1))} Live`;
+    const n = Math.max(1, Number(count || 1));
+    txt.textContent = String(n);
+    pill.title = `${n} live session${n > 1 ? 's' : ''} connected`;
   } else {
-    txt.textContent = 'Sync Active';
+    txt.textContent = 'Sync';
+    pill.title = 'Auto-sync polling active';
   }
 }
 

@@ -41,12 +41,12 @@ function updateNavChrome(routeKey, isPublic = false) {
     const active = el.getAttribute('data-nav') === routeKey;
     if (el.classList.contains('nav-link')) {
       el.className = active
-        ? 'nav-link px-3 py-1.5 rounded-lg transition-colors bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
-        : 'nav-link px-3 py-1.5 rounded-lg transition-colors text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800';
+        ? 'nav-link inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-colors bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+        : 'nav-link inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl transition-colors text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800';
     } else {
       el.className = active
-        ? 'mobile-nav-link flex flex-col items-center py-1 rounded-lg text-emerald-600 dark:text-emerald-400'
-        : 'mobile-nav-link flex flex-col items-center py-1 rounded-lg text-slate-500 dark:text-slate-400';
+        ? 'mobile-nav-link flex flex-col items-center py-1 rounded-xl text-emerald-600 dark:text-emerald-400'
+        : 'mobile-nav-link flex flex-col items-center py-1 rounded-xl text-slate-500 dark:text-slate-400';
     }
   });
 }
