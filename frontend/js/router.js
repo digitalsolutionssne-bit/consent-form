@@ -1,0 +1,103 @@
+// Hash SPA Router (#/dashboard, #/forms/new, #/forms/:id, #/directory, #/settings, #/respond/:token)
+
+import { AppState } from './state.js';
+import { renderLoginView } from './auth.js';
+import { renderDashboardList, renderFormAnalytics } from './view-dashboard.js';
+import { renderFormBuilder } from './view-form-builder.js';
+import { renderDirectoryView } from './view-directory.js';
+import { renderSettingsView } from './view-settings.js';
+import { renderFallbackFormView } from './view-fallback-form.js';
+import { LiveSync } from './live-sync.js';
+
+function updateNavChrome(routeKey, isPublic = false) {
+  const desktopNav = document.getElementById('desktop-nav');
+  const mobileNav = document.getElementById('mobile-nav');
+  const userArea = document.getElementById('nav-user-area');
+  const userBadge = document.getElementById('nav-user-badge');
+
+  const loggedIn = Boolean(AppState.user) && !isPublic;
+  desktopNav?.classList.toggle('hidden', !loggedIn);
+  if (loggedIn) desktopNav?.classList.add('md:flex');
+  mobileNav?.classList.toggle('hidden', !loggedIn);
+  userArea?.classList.toggle('hidden', !loggedIn);
+  if (loggedIn) userArea?.classList.add('flex');
+  if (userBadge && AppState.user) {
+    userBadge.textContent = `${AppState.user.name} (${AppState.user.role})`;
+  }
+
+  document.querySelectorAll('[data-nav]').forEach((el) => {
+    const active = el.getAttribute('data-nav') === routeKey;
+    if (el.classList.contains('nav-link')) {
+      el.className = active
+        ? 'nav-link px-3 py-1.5 rounded-lg transition-colors bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300'
+        : 'nav-link px-3 py-1.5 rounded-lg transition-colors text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800';
+    } else {
+      el.className = active
+        ? 'mobile-nav-link flex flex-col items-center py-1 rounded-lg text-emerald-600 dark:text-emerald-400'
+        : 'mobile-nav-link flex flex-col items-center py-1 rounded-lg text-slate-500 dark:text-slate-400';
+    }
+  });
+}
+
+export async function routeNow() {
+  const container = document.getElementById('app-container');
+  if (!container) return;
+
+  const rawHash = (window.location.hash || '#/dashboard').replace(/^#/, '');
+  const path = rawHash.split('?')[0] || '/dashboard';
+
+  // Public tokenized caregiver fallback form (no teacher login required)
+  const respondMatch = path.match(/^\/respond\/([^/]+)$/);
+  if (respondMatch) {
+    updateNavChrome('', true);
+    AppState.activeView = 'respond';
+    await renderFallbackFormView(container, decodeURIComponent(respondMatch[1]));
+    return;
+  }
+
+  if (!AppState.user) {
+    updateNavChrome('', true);
+    AppState.activeView = 'login';
+    await renderLoginView(container, () => routeNow());
+    return;
+  }
+
+  if (path === '/forms/new') {
+    updateNavChrome('forms-new');
+    AppState.activeView = 'forms-new';
+    LiveSync.setView('forms-new');
+    renderFormBuilder(container);
+    return;
+  }
+
+  const formDetailMatch = path.match(/^\/forms\/([^/]+)$/);
+  if (formDetailMatch) {
+    updateNavChrome('dashboard');
+    AppState.activeView = 'form-detail';
+    AppState.activeFormId = decodeURIComponent(formDetailMatch[1]);
+    LiveSync.setView(`form:${AppState.activeFormId}`);
+    await renderFormAnalytics(container, AppState.activeFormId);
+    return;
+  }
+
+  if (path === '/directory') {
+    updateNavChrome('directory');
+    AppState.activeView = 'directory';
+    LiveSync.setView('directory');
+    await renderDirectoryView(container);
+    return;
+  }
+
+  if (path === '/settings') {
+    updateNavChrome('settings');
+    AppState.activeView = 'settings';
+    LiveSync.setView('settings');
+    await renderSettingsView(container);
+    return;
+  }
+
+  updateNavChrome('dashboard');
+  AppState.activeView = 'dashboard';
+  LiveSync.setView('dashboard');
+  await renderDashboardList(container);
+}

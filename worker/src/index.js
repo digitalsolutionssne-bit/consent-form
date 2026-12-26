@@ -1,0 +1,2403 @@
+/**
+ * School WhatsApp Consent Form Platform — Cloudflare Worker (Free Tier, Zero Credit Card)
+ *
+ * Responsibilities:
+ * 1. Single-Origin Reverse Proxy & Transparent Failover:
+ *    Primary -> Google AI Studio (HTTP + WebSocket); Failover -> GitHub Pages static assets
+ *    on 2 consecutive failed health checks (zero URL change, same-origin HttpOnly auth cookie).
+ * 2. Meta WhatsApp Cloud API Webhook Endpoint:
+ *    X-Hub-Signature-256 HMAC verification, instant 200 OK, D1 wamid deduplication,
+ *    One-Question-at-a-Time Conversational FSM, sibling/multi-form queueing, dual-caregiver rules.
+ * 3. Teacher & Admin REST API (D1 SQLite hot system-of-record, GIS OAuth + PBKDF2 bootstrap -> JWT).
+ * 4. Cron Trigger (* * * * *):
+ *    - Drains D1 dispatch_queue (<=35 msgs/tick, well within 50 subrequest Free Tier cap).
+ *    - Flushes D1 sync_outbox batches (HMAC-signed) to Google Apps Script -> Sheets & Drive.
+ */
+
+const HEALTH_CACHE_TTL_MS = 12000;
+const FAILOVER_STRIKES = 2;
+const FAILBACK_STRIKES = 2;
+const HEALTH_TIMEOUT_MS = 3500;
+const MAX_CRON_DISPATCH_BATCH = 35;
+const MAX_CRON_SYNC_BATCH = 50;
+
+// Per-isolate health state for reverse-proxy failover
+const proxyHealth = {
+  mode: 'primary', // 'primary' | 'failover'
+  checkedAt: 0,
+  consecutiveFailures: 0,
+  consecutiveSuccesses: 0,
+  lastError: ''
+};
+
+// =========================================================
+// UTILITY HELPERS (WEB CRYPTO, JWT, PBKDF2, E.164, IDS)
+// =========================================================
+
+const enc = new TextEncoder();
+
+function nowSec() {
+  return Math.floor(Date.now() / 1000);
+}
+
+function isoFromSec(sec) {
+  if (!sec) return '';
+  return new Date(Number(sec) * 1000).toISOString();
+}
+
+function genId(prefix) {
+  const bytes = new Uint8Array(8);
+  crypto.getRandomValues(bytes);
+  return `${prefix}_${toHex(bytes)}`;
+}
+
+function genShortCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const bytes = new Uint8Array(6);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (const b of bytes) out += chars[b % chars.length];
+  return out;
+}
+
+function toHex(buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += bytes[i].toString(16).padStart(2, '0');
+  return s;
+}
+
+function b64urlEncode(bytes) {
+  const arr = bytes instanceof Uint8Array ? bytes : enc.encode(String(bytes));
+  let bin = '';
+  for (let i = 0; i < arr.length; i++) bin += String.fromCharCode(arr[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlDecodeToBytes(str) {
+  const pad = str.length % 4 === 0 ? '' : '='.repeat(4 - (str.length % 4));
+  const b64 = str.replace(/-/g, '+').replace(/_/g, '/') + pad;
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+async function sha256Hex(text) {
+  const digest = await crypto.subtle.digest('SHA-256', enc.encode(String(text)));
+  return toHex(digest);
+}
+
+async function hmacSha256Hex(secret, message) {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(String(secret)),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(String(message)));
+  return toHex(sig);
+}
+
+function timingSafeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+async function hashPassword(password) {
+  const salt = new Uint8Array(16);
+  crypto.getRandomValues(salt);
+  const keyMat = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    keyMat,
+    256
+  );
+  return `pbkdf2$100000$${toHex(salt)}$${toHex(bits)}`;
+}
+
+async function verifyPassword(password, stored) {
+  if (!stored || !stored.startsWith('pbkdf2$')) return false;
+  const parts = stored.split('$');
+  if (parts.length !== 4) return false;
+  const iterations = Number(parts[1]);
+  const saltHex = parts[2];
+  const expectedHex = parts[3];
+  const salt = new Uint8Array(saltHex.length / 2);
+  for (let i = 0; i < salt.length; i++) salt[i] = parseInt(saltHex.slice(i * 2, i * 2 + 2), 16);
+  const keyMat = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits(
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
+    keyMat,
+    256
+  );
+  return timingSafeEqualStr(toHex(bits), expectedHex);
+}
+
+async function signJwt(payload, secret, ttlSec = 86400 * 7) {
+  const header = b64urlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
+  const now = nowSec();
+  const body = b64urlEncode(JSON.stringify({ ...payload, iat: now, exp: now + ttlSec }));
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(`${header}.${body}`));
+  return `${header}.${body}.${b64urlEncode(new Uint8Array(sig))}`;
+}
+
+async function verifyJwt(token, secret) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const sigBytes = b64urlDecodeToBytes(parts[2]);
+  const valid = await crypto.subtle.verify('HMAC', key, sigBytes, enc.encode(`${parts[0]}.${parts[1]}`));
+  if (!valid) return null;
+  const payload = JSON.parse(new TextDecoder().decode(b64urlDecodeToBytes(parts[1])));
+  if (!payload.exp || payload.exp < nowSec()) return null;
+  return payload;
+}
+
+function normalizePhoneE164(raw, defaultCountry = '65') {
+  const cleaned = String(raw || '').trim().replace(/[\s\-().]/g, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) {
+    const digits = cleaned.slice(1).replace(/\D/g, '');
+    return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : '';
+  }
+  const digits = cleaned.replace(/\D/g, '');
+  if (digits.length === 8 && defaultCountry === '65') return `+65${digits}`;
+  if (digits.startsWith(defaultCountry) && digits.length >= 10 && digits.length <= 15) return `+${digits}`;
+  if (digits.length >= 8 && digits.length <= 15) return `+${defaultCountry}${digits}`;
+  return '';
+}
+
+function getCorsHeaders(request, env) {
+  const origin = request.headers.get('Origin') || '';
+  const allowed = [
+    env.PRIMARY_ORIGIN || '',
+    env.SECONDARY_ORIGIN || '',
+    'https://digitalsolutionssne-bit.github.io',
+    'http://localhost:3000'
+  ].filter(Boolean);
+  let allowOrigin = origin;
+  if (origin && !allowed.some((a) => origin.startsWith(a)) && !origin.endsWith('.ai.studio') && !origin.endsWith('.workers.dev') && !origin.endsWith('.github.io')) {
+    allowOrigin = allowed[0] || '*';
+  }
+  return {
+    'Access-Control-Allow-Origin': allowOrigin || '*',
+    'Access-Control-Allow-Credentials': 'true',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Client-Id'
+  };
+}
+
+function jsonResp(data, status = 200, request = null, env = {}, extraHeaders = {}) {
+  const headers = {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...(request ? getCorsHeaders(request, env) : {}),
+    ...extraHeaders
+  };
+  return new Response(JSON.stringify(data), { status, headers });
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return out;
+}
+
+// =========================================================
+// SETTINGS & BOOTSTRAP
+// =========================================================
+
+async function getSetting(env, key, fallback = '') {
+  const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first();
+  return row ? row.value : fallback;
+}
+
+async function setSetting(env, key, value) {
+  await env.DB.prepare(
+    'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
+  ).bind(key, String(value ?? ''), nowSec()).run();
+}
+
+async function getAllSettings(env) {
+  const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
+  const map = {};
+  for (const r of results || []) map[r.key] = r.value;
+  return {
+    school_name: map.school_name || 'School Consent Portal',
+    default_country_code: map.default_country_code || '65',
+    wa_display_phone: map.wa_display_phone || '',
+    wa_template_invite_doc: map.wa_template_invite_doc || 'consent_invite_doc',
+    wa_template_invite_text: map.wa_template_invite_text || 'consent_invite_text',
+    wa_template_reminder: map.wa_template_reminder || 'consent_reminder',
+    wa_template_lang: map.wa_template_lang || 'en',
+    google_client_id: map.google_client_id || env.GOOGLE_CLIENT_ID || '',
+    gas_spreadsheet_url: map.gas_spreadsheet_url || '',
+    gas_last_sync_at: map.gas_last_sync_at || '',
+    wa_configured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN)
+  };
+}
+
+async function ensureBootstrapAdmin(env) {
+  const countRow = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM users').first();
+  if (countRow && Number(countRow.cnt) > 0) return;
+
+  const adminEmail = (env.BOOTSTRAP_ADMIN_EMAIL || 'digitalsolutionssne@gmail.com').toLowerCase();
+  const adminPass = env.BOOTSTRAP_ADMIN_PASSWORD || 'ConsentAdmin2026!';
+  const pwHash = await hashPassword(adminPass);
+  const ts = nowSec();
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO users (id, email, name, role, department, assigned_groups_json, password_hash, active, created_at, updated_at)
+     VALUES (?, ?, ?, 'admin', 'Administration', '[]', ?, 1, ?, ?)`
+  ).bind(genId('usr'), adminEmail, 'School Admin', pwHash, ts, ts).run();
+
+  await setSetting(env, 'school_name', env.SCHOOL_NAME || 'Digital Solutions School');
+}
+
+async function getAuthUser(request, env) {
+  const secret = env.JWT_SECRET || env.WORKER_HMAC_SECRET || 'dev-fallback-jwt-secret-change-me';
+  const cookies = parseCookies(request.headers.get('Cookie') || '');
+  let token = cookies.cf_consent_jwt || '';
+  if (!token) {
+    const authHeader = request.headers.get('Authorization') || '';
+    if (authHeader.startsWith('Bearer ')) token = authHeader.slice(7).trim();
+  }
+  if (!token) return null;
+  const payload = await verifyJwt(token, secret);
+  if (!payload || !payload.sub) return null;
+  const user = await env.DB.prepare('SELECT id, email, name, role, department, assigned_groups_json, active FROM users WHERE id = ?')
+    .bind(payload.sub)
+    .first();
+  if (!user || !user.active) return null;
+  return {
+    ...user,
+    assigned_groups: safeJsonParse(user.assigned_groups_json, [])
+  };
+}
+
+function safeJsonParse(str, fallback) {
+  try {
+    return str ? JSON.parse(str) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+// =========================================================
+// HASH-CHAINED AUDIT LOG + ASYNC GAS SYNC OUTBOX
+// =========================================================
+
+async function recordAuditEvent(env, evt) {
+  const prev = await env.DB.prepare('SELECT entry_hash FROM audit_events ORDER BY seq DESC LIMIT 1').first();
+  const prevHash = prev ? prev.entry_hash : 'GENESIS';
+  const id = genId('aud');
+  const ts = evt.event_ts || nowSec();
+  const canonical = JSON.stringify({
+    id,
+    ts,
+    wamid: evt.wamid || '',
+    phone: evt.caregiver_phone || '',
+    student_id: evt.student_id || '',
+    form_id: evt.form_id || '',
+    session_id: evt.session_id || '',
+    action: evt.action,
+    question_id: evt.question_id || '',
+    value_text: evt.value_text || '',
+    file_sha256: evt.file_sha256 || '',
+    prevHash
+  });
+  const entryHash = await sha256Hex(canonical);
+
+  const res = await env.DB.prepare(
+    `INSERT INTO audit_events (id, event_ts, wamid, caregiver_phone, student_id, form_id, session_id, action, question_id, value_text, file_sha256, prev_hash, entry_hash)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(
+    id, ts, evt.wamid || '', evt.caregiver_phone || '', evt.student_id || '',
+    evt.form_id || '', evt.session_id || '', evt.action, evt.question_id || '',
+    String(evt.value_text || ''), evt.file_sha256 || '', prevHash, entryHash
+  ).run();
+
+  const seq = res.meta?.last_row_id || 0;
+  await enqueueOutbox(env, 'AuditLog', 'upsert', id, {
+    audit_id: id,
+    seq,
+    event_utc: isoFromSec(ts),
+    form_id: evt.form_id || '',
+    student_id: evt.student_id || '',
+    session_id: evt.session_id || '',
+    caregiver_phone: evt.caregiver_phone || '',
+    wamid: evt.wamid || '',
+    action: evt.action,
+    question_id: evt.question_id || '',
+    value_text: String(evt.value_text || ''),
+    file_sha256: evt.file_sha256 || '',
+    prev_hash: prevHash,
+    entry_hash: entryHash
+  });
+
+  return { id, entryHash, seq };
+}
+
+async function enqueueOutbox(env, tableName, op, rowId, payload) {
+  const ts = nowSec();
+  await env.DB.prepare(
+    `INSERT INTO sync_outbox (table_name, op, row_id, payload_json, status, attempts, created_at, updated_at)
+     VALUES (?, ?, ?, ?, 'pending', 0, ?, ?)`
+  ).bind(tableName, op, String(rowId), JSON.stringify(payload || {}), ts, ts).run();
+}
+
+async function callSignedGas(env, action, data = {}, bootstrap = false) {
+  if (!env.GAS_URL) {
+    return { ok: false, error: 'GAS_URL not configured on Worker' };
+  }
+  const secret = env.WORKER_HMAC_SECRET || '';
+  const payloadObj = { action, data };
+  const payloadJson = JSON.stringify(payloadObj);
+  const ts = nowSec();
+  const sig = secret ? await hmacSha256Hex(secret, `${ts}.${payloadJson}`) : '';
+  const body = bootstrap
+    ? JSON.stringify({ bootstrapSecret: secret, payload: payloadObj })
+    : JSON.stringify({ payloadJson, ts, sig });
+
+  // GAS returns 302 redirect to script.googleusercontent.com; fetch('follow') handles it cleanly
+  const res = await fetch(env.GAS_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body,
+    redirect: 'follow'
+  });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { ok: false, error: `GAS non-JSON response (${res.status}): ${text.slice(0, 200)}` };
+  }
+}
+
+async function syncSessionToOutbox(env, sessionId) {
+  const row = await env.DB.prepare(
+    `SELECT s.*, f.title AS form_title, st.full_name AS student_name, st.class_name,
+            cg.full_name AS caregiver_name
+     FROM sessions s
+     LEFT JOIN forms f ON f.id = s.form_id
+     LEFT JOIN students st ON st.id = s.student_id
+     LEFT JOIN caregivers cg ON cg.id = s.caregiver_id
+     WHERE s.id = ?`
+  ).bind(sessionId).first();
+  if (!row) return;
+
+  const answers = safeJsonParse(row.answers_json, {});
+  const summary = Object.entries(answers).map(([k, v]) => `${k}: ${typeof v === 'object' ? (v.label || v.text || JSON.stringify(v)) : v}`).join(' | ');
+
+  await enqueueOutbox(env, 'Sessions', 'upsert', row.id, {
+    session_id: row.id,
+    form_id: row.form_id,
+    form_title: row.form_title || '',
+    student_id: row.student_id,
+    student_name: row.student_name || '',
+    class_name: row.class_name || '',
+    caregiver_name: row.caregiver_name || '',
+    caregiver_phone: row.caregiver_phone,
+    status: row.status,
+    consent_outcome: row.consent_outcome || '',
+    has_alert_flag: row.has_alert_flag ? 'YES' : 'NO',
+    alert_summary: row.alert_summary || '',
+    current_q_idx: row.current_q_idx,
+    answers_summary: summary,
+    answers_json: row.answers_json,
+    last_wamid: row.last_wamid || '',
+    error_code: row.error_code || '',
+    confirmed_utc: isoFromSec(row.confirmed_at),
+    updated_utc: isoFromSec(row.updated_at)
+  });
+}
+
+// =========================================================
+// META WHATSAPP CLOUD API SENDER
+// =========================================================
+
+async function sendWhatsAppMessage(env, payload) {
+  if (!env.WA_PHONE_NUMBER_ID || !env.WA_ACCESS_TOKEN) {
+    return { ok: false, errorCode: 'WA_NOT_CONFIGURED', errorMessage: 'WhatsApp Cloud API credentials not configured yet' };
+  }
+  const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(env.WA_PHONE_NUMBER_ID)}/messages`;
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${env.WA_ACCESS_TOKEN}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      recipient_type: 'individual',
+      ...payload
+    })
+  });
+  const text = await res.text();
+  let parsed = null;
+  try { parsed = JSON.parse(text); } catch {}
+  if (res.ok && parsed && parsed.messages && parsed.messages[0]?.id) {
+    return { ok: true, wamid: String(parsed.messages[0].id) };
+  }
+  const errObj = parsed?.error || {};
+  return {
+    ok: false,
+    errorCode: String(errObj.code || res.status),
+    errorMessage: String(errObj.message || text.slice(0, 200))
+  };
+}
+
+function buildInviteTemplatePayload(settings, form, studentName, caregiverName, session) {
+  const to = session.caregiver_phone.replace(/^\+/, '');
+  const hasDoc = Boolean(form.wa_media_id || form.drive_file_url);
+  const templateName = hasDoc ? settings.wa_template_invite_doc : settings.wa_template_invite_text;
+  const deadlineText = form.deadline_at ? new Date(form.deadline_at * 1000).toLocaleDateString('en-SG', { dateStyle: 'medium' }) : 'As soon as possible';
+
+  const components = [];
+  if (hasDoc && form.wa_media_id) {
+    const isImage = (form.drive_file_mime || '').startsWith('image/');
+    components.push({
+      type: 'header',
+      parameters: [
+        isImage
+          ? { type: 'image', image: { id: form.wa_media_id } }
+          : { type: 'document', document: { id: form.wa_media_id, filename: form.drive_file_name || 'Reference.pdf' } }
+      ]
+    });
+  }
+  components.push({
+    type: 'body',
+    parameters: [
+      { type: 'text', text: caregiverName || 'Parent/Guardian' },
+      { type: 'text', text: studentName || 'Student' },
+      { type: 'text', text: form.title },
+      { type: 'text', text: form.sender_label },
+      { type: 'text', text: deadlineText }
+    ]
+  });
+  components.push({
+    type: 'button',
+    sub_type: 'quick_reply',
+    index: '0',
+    parameters: [{ type: 'payload', payload: `cmd:start:${session.id}` }]
+  });
+
+  return {
+    to,
+    type: 'template',
+    template: {
+      name: templateName,
+      language: { code: settings.wa_template_lang || 'en' },
+      components
+    }
+  };
+}
+
+function buildReminderTemplatePayload(settings, form, studentName, caregiverName, session) {
+  const to = session.caregiver_phone.replace(/^\+/, '');
+  return {
+    to,
+    type: 'template',
+    template: {
+      name: settings.wa_template_reminder || 'consent_reminder',
+      language: { code: settings.wa_template_lang || 'en' },
+      components: [
+        {
+          type: 'body',
+          parameters: [
+            { type: 'text', text: caregiverName || 'Parent/Guardian' },
+            { type: 'text', text: studentName || 'Student' },
+            { type: 'text', text: form.title },
+            { type: 'text', text: form.sender_label }
+          ]
+        },
+        {
+          type: 'button',
+          sub_type: 'quick_reply',
+          index: '0',
+          parameters: [{ type: 'payload', payload: `cmd:start:${session.id}` }]
+        }
+      ]
+    }
+  };
+}
+
+// =========================================================
+// CONVERSATIONAL ONE-QUESTION-AT-A-TIME FSM
+// =========================================================
+
+function getApplicableQuestions(questions, answers) {
+  return (questions || []).filter((q) => {
+    if (!q.showIf || !q.showIf.questionId) return true;
+    const prevVal = answers[q.showIf.questionId];
+    const compare = typeof prevVal === 'object' ? (prevVal.value || prevVal.label || '') : String(prevVal || '');
+    return compare.toLowerCase() === String(q.showIf.equals || '').toLowerCase();
+  });
+}
+
+function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx, applicableQuestions) {
+  const q = applicableQuestions[qIdx];
+  const to = toPhone.replace(/^\+/, '');
+  const header = `*(${qIdx + 1}/${applicableQuestions.length}) ${form.title}*\n_${form.sender_label} • For: ${studentName}_\n\n`;
+  const helpHint = q.helpText ? `\n_${q.helpText}_` : '';
+  const bodyText = `${header}${q.prompt}${helpHint}`.slice(0, 1020);
+  const options = Array.isArray(q.options) ? q.options : [];
+
+  if ((q.type === 'buttons' || q.type === 'consent') && options.length > 0 && options.length <= 3) {
+    return {
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: bodyText },
+        footer: { text: form.wa_media_id ? 'Reply FILE anytime to view attachment' : 'Tap an option below' },
+        action: {
+          buttons: options.map((opt, idx) => ({
+            type: 'reply',
+            reply: {
+              id: `s:${session.id}|q:${q.id}|v:${idx}`,
+              title: String(opt.label || opt).slice(0, 20)
+            }
+          }))
+        }
+      }
+    };
+  }
+
+  if (q.type === 'list' || (options.length > 3 && options.length <= 10)) {
+    return {
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: bodyText },
+        footer: { text: 'Select one option from the list' },
+        action: {
+          button: 'Choose Option',
+          sections: [{
+            title: 'Options',
+            rows: options.slice(0, 10).map((opt, idx) => ({
+              id: `s:${session.id}|q:${q.id}|v:${idx}`,
+              title: String(opt.label || opt).slice(0, 24),
+              description: String(opt.description || '').slice(0, 72)
+            }))
+          }]
+        }
+      }
+    };
+  }
+
+  let promptSuffix = '\n\n✏️ _Reply with your answer below._';
+  if (q.type === 'number') promptSuffix = '\n\n🔢 _Reply with a number._';
+  if (q.type === 'date') promptSuffix = '\n\n📅 _Reply with a date (e.g. 2026-05-18 or 18/05/2026)._';
+  if (q.type === 'media') promptSuffix = '\n\n📎 _Send a photo or PDF document in this chat._';
+
+  return {
+    to,
+    type: 'text',
+    text: { body: `${bodyText}${promptSuffix}`.slice(0, 4000) }
+  };
+}
+
+function buildConfirmSummaryPayload(toPhone, form, studentName, session, questions, answers) {
+  const to = toPhone.replace(/^\+/, '');
+  const applicable = getApplicableQuestions(questions, answers);
+  const lines = applicable.map((q, i) => {
+    const a = answers[q.id];
+    const valStr = typeof a === 'object' ? (a.label || a.fileName || a.text || '') : String(a ?? '—');
+    return `${i + 1}. *${q.shortLabel || q.prompt.slice(0, 40)}:* ${valStr}`;
+  });
+  const bodyText =
+    `📋 *Please Review Your Consent*\n` +
+    `*${form.title}* (${form.sender_label})\n` +
+    `Student: *${studentName}*\n\n` +
+    lines.join('\n') +
+    `\n\nTap *Confirm & Submit* to record your official response.`;
+
+  return {
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'button',
+      body: { text: bodyText.slice(0, 1020) },
+      action: {
+        buttons: [
+          { type: 'reply', reply: { id: `cmd:confirm:${session.id}`, title: 'Confirm & Submit' } },
+          { type: 'reply', reply: { id: `cmd:edit:${session.id}`, title: 'Edit Answers' } }
+        ]
+      }
+    }
+  };
+}
+
+function evaluateConsentAndAlerts(questions, answers) {
+  let consentOutcome = 'submitted';
+  const alertParts = [];
+  for (const q of questions) {
+    const raw = answers[q.id];
+    if (raw === undefined || raw === null) continue;
+    const val = typeof raw === 'object' ? String(raw.label || raw.value || '') : String(raw);
+    if (q.type === 'consent') {
+      const lower = val.toLowerCase();
+      if (lower.includes('no') || lower.includes('decline') || lower.includes('do not')) {
+        consentOutcome = 'declined';
+      } else if (lower.includes('yes') || lower.includes('consent') || lower.includes('agree')) {
+        consentOutcome = 'consented';
+      }
+    }
+    if (q.flagOnValues && Array.isArray(q.flagOnValues)) {
+      if (q.flagOnValues.some((fv) => val.toLowerCase().includes(String(fv).toLowerCase()))) {
+        alertParts.push(`${q.shortLabel || q.id}: ${val}`);
+      }
+    } else if (q.flagIfNonEmpty && val.trim() && val.trim().toLowerCase() !== 'none' && val.trim().toLowerCase() !== 'no' && val.trim().toLowerCase() !== 'nil') {
+      alertParts.push(`${q.shortLabel || q.id}: ${val.trim()}`);
+    }
+  }
+  return {
+    consentOutcome,
+    hasAlertFlag: alertParts.length > 0 ? 1 : 0,
+    alertSummary: alertParts.join('; ').slice(0, 400)
+  };
+}
+
+async function sendReferenceDocIfPresent(env, toPhone, form) {
+  if (!form.wa_media_id) return;
+  const to = toPhone.replace(/^\+/, '');
+  const isImage = (form.drive_file_mime || '').startsWith('image/');
+  await sendWhatsAppMessage(env, isImage
+    ? { to, type: 'image', image: { id: form.wa_media_id, caption: `Reference: ${form.title}` } }
+    : { to, type: 'document', document: { id: form.wa_media_id, filename: form.drive_file_name || 'Reference.pdf', caption: `Reference document for ${form.title}` } }
+  );
+}
+
+async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst = false) {
+  const session = await env.DB.prepare(
+    `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
+            f.wa_media_id, f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
+     FROM sessions s
+     JOIN students st ON st.id = s.student_id
+     JOIN forms f ON f.id = s.form_id
+     WHERE s.id = ?`
+  ).bind(sessionId).first();
+  if (!session) return;
+
+  if (session.status === 'completed' || session.status === 'declined') {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: `✅ Your response for *${session.title}* (${session.student_name}) was already submitted on ${isoFromSec(session.confirmed_at).slice(0, 16).replace('T', ' ')} UTC.` }
+    });
+    return;
+  }
+
+  if (session.status === 'superseded') {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: `ℹ️ Consent for *${session.title}* (${session.student_name}) has already been completed by another registered caregiver for this student.` }
+    });
+    return;
+  }
+
+  // Pause any other in_progress session for this caregiver phone so questions never interleave
+  await env.DB.prepare(
+    `UPDATE sessions SET status = 'queued', updated_at = ?
+     WHERE caregiver_phone = ? AND id != ? AND status IN ('in_progress', 'awaiting_confirmation')`
+  ).bind(nowSec(), caregiverPhone, sessionId).run();
+
+  const ts = nowSec();
+  await env.DB.prepare(
+    `UPDATE sessions SET status = 'in_progress', window_expires_at = ?, updated_at = ? WHERE id = ?`
+  ).bind(ts + 86400, ts, sessionId).run();
+
+  if (sendDocFirst && session.wa_media_id) {
+    await sendReferenceDocIfPresent(env, caregiverPhone, session);
+  }
+
+  const questions = safeJsonParse(session.questions_json, []);
+  const answers = safeJsonParse(session.answers_json, {});
+  const applicable = getApplicableQuestions(questions, answers);
+
+  if (applicable.length === 0) {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: `This form (${session.title}) currently has no questions configured.` }
+    });
+    return;
+  }
+
+  const qIdx = Math.min(session.current_q_idx || 0, applicable.length - 1);
+  const payload = buildQuestionWhatsAppPayload(caregiverPhone, session, session.student_name, session, qIdx, applicable);
+  await sendWhatsAppMessage(env, payload);
+  await syncSessionToOutbox(env, sessionId);
+}
+
+async function promptNextQueuedFormIfAny(env, caregiverPhone) {
+  const { results } = await env.DB.prepare(
+    `SELECT s.id, f.title, f.sender_label, st.full_name AS student_name
+     FROM sessions s
+     JOIN forms f ON f.id = s.form_id
+     JOIN students st ON st.id = s.student_id
+     WHERE s.caregiver_phone = ? AND s.status IN ('queued', 'sent', 'delivered', 'read')
+     ORDER BY s.queue_rank ASC, s.created_at ASC
+     LIMIT 10`
+  ).bind(caregiverPhone).all();
+
+  if (!results || results.length === 0) return;
+
+  const to = caregiverPhone.replace(/^\+/, '');
+  if (results.length === 1) {
+    const next = results[0];
+    await sendWhatsAppMessage(env, {
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: `📌 You have 1 more pending consent form:\n*${next.title}* (${next.sender_label}) — For: *${next.student_name}*` },
+        action: {
+          buttons: [{ type: 'reply', reply: { id: `cmd:start:${next.id}`, title: 'Start Next Form' } }]
+        }
+      }
+    });
+  } else {
+    await sendWhatsAppMessage(env, {
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'list',
+        body: { text: `📌 You have *${results.length}* more pending consent forms. Select one below to continue:` },
+        action: {
+          button: 'View Pending Forms',
+          sections: [{
+            title: 'Pending Forms',
+            rows: results.map((r) => ({
+              id: `cmd:start:${r.id}`,
+              title: `${r.student_name}`.slice(0, 24),
+              description: `${r.title} (${r.sender_label})`.slice(0, 72)
+            }))
+          }]
+        }
+      }
+    });
+  }
+}
+
+async function processWebhookPayload(env, rawBody) {
+  const body = safeJsonParse(rawBody, null);
+  if (!body || !Array.isArray(body.entry)) return;
+
+  for (const entry of body.entry) {
+    for (const change of entry.changes || []) {
+      const value = change.value || {};
+
+      // 1. Handle delivery & read statuses
+      for (const st of value.statuses || []) {
+        const wamid = String(st.id || '');
+        const status = String(st.status || '');
+        if (!wamid || !status) continue;
+
+        const dedupeKey = `st:${wamid}:${status}`;
+        const ins = await env.DB.prepare(
+          'INSERT OR IGNORE INTO processed_wamids (wamid, event_kind, received_at) VALUES (?, ?, ?)'
+        ).bind(dedupeKey, 'status', nowSec()).run();
+        if (!ins.meta?.changes) continue;
+
+        const job = await env.DB.prepare('SELECT id, session_id FROM dispatch_queue WHERE wamid = ?').bind(wamid).first();
+        const errInfo = (st.errors && st.errors[0]) ? st.errors[0] : null;
+        if (job) {
+          if (status === 'failed') {
+            await env.DB.prepare(
+              `UPDATE dispatch_queue SET status = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE id = ?`
+            ).bind(String(errInfo?.code || 'FAILED'), String(errInfo?.title || errInfo?.message || 'Undeliverable'), nowSec(), job.id).run();
+
+            await env.DB.prepare(
+              `UPDATE sessions SET status = 'failed', error_code = ?, error_message = ?, updated_at = ?
+               WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+            ).bind(String(errInfo?.code || 'FAILED'), String(errInfo?.title || errInfo?.message || 'Undeliverable'), nowSec(), job.session_id).run();
+            await syncSessionToOutbox(env, job.session_id);
+          } else if (status === 'delivered' || status === 'read') {
+            await env.DB.prepare(
+              `UPDATE sessions SET status = ?, updated_at = ?
+               WHERE id = ? AND status IN ('queued', 'sent', 'delivered')`
+            ).bind(status, nowSec(), job.session_id).run();
+            await syncSessionToOutbox(env, job.session_id);
+          }
+        }
+      }
+
+      // 2. Handle inbound caregiver messages
+      for (const msg of value.messages || []) {
+        const wamid = String(msg.id || '');
+        const fromDigits = String(msg.from || '').replace(/\D/g, '');
+        if (!wamid || !fromDigits) continue;
+        const caregiverPhone = `+${fromDigits}`;
+
+        const ins = await env.DB.prepare(
+          'INSERT OR IGNORE INTO processed_wamids (wamid, event_kind, received_at) VALUES (?, ?, ?)'
+        ).bind(wamid, 'message', nowSec()).run();
+        if (!ins.meta?.changes) continue; // Duplicate Meta retry
+
+        // Archive immutable raw webhook event to Drive JSONL outbox
+        await enqueueOutbox(env, 'RawWebhook', 'append', wamid, {
+          received_utc: new Date().toISOString(),
+          wamid,
+          from: caregiverPhone,
+          type: msg.type,
+          msg
+        });
+
+        await handleCaregiverInbound(env, caregiverPhone, wamid, msg);
+      }
+    }
+  }
+}
+
+async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
+  const ts = nowSec();
+  // Extend 24h customer service window for all open sessions of this caregiver
+  await env.DB.prepare(
+    `UPDATE sessions SET window_expires_at = ?, last_wamid = ?, updated_at = ?
+     WHERE caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+  ).bind(ts + 86400, wamid, ts, caregiverPhone).run();
+
+  const textBody = (msg.type === 'text' ? (msg.text?.body || '') : '').trim();
+  const upperText = textBody.toUpperCase();
+  const buttonPayload =
+    msg.type === 'button' ? (msg.button?.payload || '') :
+    msg.type === 'interactive' ? (msg.interactive?.button_reply?.id || msg.interactive?.list_reply?.id || '') : '';
+  const buttonTitle =
+    msg.type === 'button' ? (msg.button?.text || '') :
+    msg.type === 'interactive' ? (msg.interactive?.button_reply?.title || msg.interactive?.list_reply?.title || '') : '';
+
+  // 1. Global opt-out compliance
+  if (upperText === 'STOP' || upperText === 'UNSUBSCRIBE' || upperText === 'OPT OUT') {
+    await env.DB.prepare(`UPDATE caregivers SET opt_in_status = 'opted_out', updated_at = ? WHERE phone_e164 = ?`)
+      .bind(ts, caregiverPhone).run();
+    await recordAuditEvent(env, { wamid, caregiver_phone: caregiverPhone, action: 'CAREGIVER_OPT_OUT', value_text: textBody });
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: 'You have been opted out of automated school consent messages. Reply START anytime to re-enable.' }
+    });
+    return;
+  }
+
+  // 2. Caregiver-initiated START <SHORT_CODE> (zero-cost hybrid entry point)
+  if (upperText.startsWith('START ')) {
+    const code = upperText.slice(6).trim().split(/\s+/)[0];
+    const form = await env.DB.prepare(`SELECT id, title FROM forms WHERE UPPER(short_code) = ? AND status = 'active'`).bind(code).first();
+    if (form) {
+      await env.DB.prepare(`UPDATE caregivers SET opt_in_status = 'opted_in', updated_at = ? WHERE phone_e164 = ?`)
+        .bind(ts, caregiverPhone).run();
+      const sess = await env.DB.prepare(
+        `SELECT id FROM sessions WHERE form_id = ? AND caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded') ORDER BY queue_rank ASC LIMIT 1`
+      ).bind(form.id, caregiverPhone).first();
+      if (sess) {
+        await startOrResumeSession(env, sess.id, caregiverPhone, true);
+        return;
+      }
+      // If caregiver exists in directory linked to students, create sessions on the fly
+      const cg = await env.DB.prepare('SELECT id FROM caregivers WHERE phone_e164 = ?').bind(caregiverPhone).first();
+      if (cg) {
+        const { results: linkedStudents } = await env.DB.prepare(
+          `SELECT s.id FROM students s JOIN student_caregivers sc ON sc.student_id = s.id WHERE sc.caregiver_id = ? AND s.status = 'active'`
+        ).bind(cg.id).all();
+        if (linkedStudents && linkedStudents.length > 0) {
+          let firstSessId = '';
+          for (let idx = 0; idx < linkedStudents.length; idx++) {
+            const sid = genId('ses');
+            if (!firstSessId) firstSessId = sid;
+            await env.DB.prepare(
+              `INSERT OR IGNORE INTO sessions (id, form_id, student_id, caregiver_id, caregiver_phone, fallback_token, status, queue_rank, current_q_idx, answers_json, window_expires_at, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, '{}', ?, ?, ?)`
+            ).bind(sid, form.id, linkedStudents[idx].id, cg.id, caregiverPhone, genId('fb'), idx, ts + 86400, ts, ts).run();
+          }
+          const created = await env.DB.prepare(
+            `SELECT id FROM sessions WHERE form_id = ? AND caregiver_phone = ? ORDER BY queue_rank ASC LIMIT 1`
+          ).bind(form.id, caregiverPhone).first();
+          if (created) {
+            await startOrResumeSession(env, created.id, caregiverPhone, true);
+            return;
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Explicit command payloads (start / confirm / edit / doc)
+  if (buttonPayload.startsWith('cmd:start:')) {
+    const sid = buttonPayload.slice('cmd:start:'.length);
+    await startOrResumeSession(env, sid, caregiverPhone, false);
+    return;
+  }
+
+  if (buttonPayload.startsWith('cmd:edit:')) {
+    const sid = buttonPayload.slice('cmd:edit:'.length);
+    await env.DB.prepare(`UPDATE sessions SET current_q_idx = 0, answers_json = '{}', status = 'in_progress', updated_at = ? WHERE id = ? AND caregiver_phone = ?`)
+      .bind(ts, sid, caregiverPhone).run();
+    await startOrResumeSession(env, sid, caregiverPhone, false);
+    return;
+  }
+
+  if (buttonPayload.startsWith('cmd:confirm:')) {
+    const sid = buttonPayload.slice('cmd:confirm:'.length);
+    await finalizeSession(env, sid, caregiverPhone, wamid);
+    return;
+  }
+
+  // 4. MENU / PENDING command
+  if (upperText === 'MENU' || upperText === 'PENDING') {
+    await promptNextQueuedFormIfAny(env, caregiverPhone);
+    return;
+  }
+
+  // 5. Look up active session for this caregiver (or targeted by button payload s:<sid>|q:<qid>|v:<idx>)
+  let targetSessionId = '';
+  let payloadQId = '';
+  let payloadOptIdx = -1;
+  if (buttonPayload.startsWith('s:')) {
+    const parts = Object.fromEntries(buttonPayload.split('|').map((p) => p.split(':')));
+    targetSessionId = parts.s || '';
+    payloadQId = parts.q || '';
+    payloadOptIdx = parts.v !== undefined ? Number(parts.v) : -1;
+  }
+
+  const activeSession = targetSessionId
+    ? await env.DB.prepare(
+        `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
+                f.wa_media_id, f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
+         FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
+         WHERE s.id = ? AND s.caregiver_phone = ?`
+      ).bind(targetSessionId, caregiverPhone).first()
+    : await env.DB.prepare(
+        `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
+                f.wa_media_id, f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
+         FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
+         WHERE s.caregiver_phone = ? AND s.status IN ('in_progress', 'awaiting_confirmation')
+         ORDER BY s.updated_at DESC LIMIT 1`
+      ).bind(caregiverPhone).first();
+
+  if (!activeSession) {
+    // Check if they have any pending/queued form and prompt them cleanly
+    const anyPending = await env.DB.prepare(
+      `SELECT id FROM sessions WHERE caregiver_phone = ? AND status IN ('queued', 'sent', 'delivered', 'read') LIMIT 1`
+    ).bind(caregiverPhone).first();
+    if (anyPending) {
+      await promptNextQueuedFormIfAny(env, caregiverPhone);
+    } else {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: 'You have no pending consent forms at the moment. Thank you!' }
+      });
+    }
+    return;
+  }
+
+  // Re-send attachment if caregiver asks for FILE / DOC
+  if (upperText === 'FILE' || upperText === 'DOC' || upperText === 'PDF') {
+    if (activeSession.wa_media_id) {
+      await sendReferenceDocIfPresent(env, caregiverPhone, activeSession);
+    } else {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: 'No attachment is linked to this consent form.' }
+      });
+    }
+    return;
+  }
+
+  if (activeSession.status === 'completed' || activeSession.status === 'declined' || activeSession.status === 'superseded') {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: `ℹ️ That consent form (*${activeSession.title}* for ${activeSession.student_name}) is already closed.` }
+    });
+    return;
+  }
+
+  const questions = safeJsonParse(activeSession.questions_json, []);
+  const answers = safeJsonParse(activeSession.answers_json, {});
+  const applicable = getApplicableQuestions(questions, answers);
+  const currentQ = applicable[activeSession.current_q_idx || 0];
+
+  if (!currentQ) {
+    // Already at confirmation gate
+    await sendWhatsAppMessage(env, buildConfirmSummaryPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, questions, answers));
+    return;
+  }
+
+  // Guard against tapping stale buttons from an earlier question
+  if (payloadQId && payloadQId !== currentQ.id) {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: '⚠️ That button is from an earlier question. Please answer the current question below:' }
+    });
+    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable));
+    return;
+  }
+
+  // Validate and extract answer based on question type
+  let answerRecord = null;
+  const options = Array.isArray(currentQ.options) ? currentQ.options : [];
+
+  if (currentQ.type === 'buttons' || currentQ.type === 'consent' || currentQ.type === 'list') {
+    if (payloadOptIdx >= 0 && options[payloadOptIdx] !== undefined) {
+      const opt = options[payloadOptIdx];
+      answerRecord = { label: String(opt.label || opt), value: String(opt.value || opt.label || opt) };
+    } else if (buttonTitle) {
+      answerRecord = { label: buttonTitle, value: buttonTitle };
+    } else if (textBody) {
+      const matched = options.find((o) => String(o.label || o).toLowerCase() === textBody.toLowerCase());
+      if (matched) {
+        answerRecord = { label: String(matched.label || matched), value: String(matched.value || matched.label || matched) };
+      }
+    }
+    if (!answerRecord) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: 'Please tap one of the options provided below (or reply FILE to view the reference document).' }
+      });
+      await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable));
+      return;
+    }
+  } else if (currentQ.type === 'number') {
+    if (!textBody || isNaN(Number(textBody))) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: '🔢 Please enter a valid number for this question.' }
+      });
+      return;
+    }
+    answerRecord = { label: textBody, value: Number(textBody) };
+  } else if (currentQ.type === 'date') {
+    if (!/^\d{4}-\d{2}-\d{2}$|^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/.test(textBody)) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: '📅 Please enter a valid date (e.g. `2026-05-18` or `18/05/2026`).' }
+      });
+      return;
+    }
+    answerRecord = { label: textBody, value: textBody };
+  } else if (currentQ.type === 'media') {
+    const mediaObj = msg.image || msg.document;
+    if (!mediaObj || !mediaObj.id) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: '📎 Please attach a photo or PDF document directly in WhatsApp.' }
+      });
+      return;
+    }
+    const savedMedia = await downloadMetaMediaToDrive(env, mediaObj.id, activeSession.form_id, activeSession.student_id, mediaObj.filename || `upload_${mediaObj.id}`);
+    answerRecord = {
+      label: savedMedia.fileName || 'Uploaded file',
+      driveFileUrl: savedMedia.driveFileUrl || '',
+      fileSha256: savedMedia.fileSha256 || ''
+    };
+  } else {
+    if (!textBody) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: '✏️ Please reply with text for this question.' }
+      });
+      return;
+    }
+    answerRecord = { label: textBody, value: textBody };
+  }
+
+  // Save answer and advance FSM
+  answers[currentQ.id] = answerRecord;
+  await recordAuditEvent(env, {
+    wamid,
+    caregiver_phone: caregiverPhone,
+    student_id: activeSession.student_id,
+    form_id: activeSession.form_id,
+    session_id: activeSession.id,
+    action: 'ANSWER_RECORDED',
+    question_id: currentQ.id,
+    value_text: answerRecord.label || String(answerRecord.value || ''),
+    file_sha256: activeSession.file_sha256 || ''
+  });
+
+  // Recompute applicable questions (branching may reveal or skip subsequent questions)
+  const nextApplicable = getApplicableQuestions(questions, answers);
+  const currentPosInNew = nextApplicable.findIndex((q) => q.id === currentQ.id);
+  const nextIdx = currentPosInNew >= 0 ? currentPosInNew + 1 : (activeSession.current_q_idx + 1);
+
+  if (nextIdx < nextApplicable.length) {
+    await env.DB.prepare(
+      `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'in_progress', last_wamid = ?, updated_at = ? WHERE id = ?`
+    ).bind(JSON.stringify(answers), nextIdx, wamid, ts, activeSession.id).run();
+    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, nextIdx, nextApplicable));
+  } else {
+    await env.DB.prepare(
+      `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'awaiting_confirmation', last_wamid = ?, updated_at = ? WHERE id = ?`
+    ).bind(JSON.stringify(answers), nextIdx, wamid, ts, activeSession.id).run();
+    await sendWhatsAppMessage(env, buildConfirmSummaryPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, questions, answers));
+  }
+
+  await syncSessionToOutbox(env, activeSession.id);
+}
+
+async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
+  const ts = nowSec();
+  const session = await env.DB.prepare(
+    `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json, f.file_sha256, f.dual_caregiver_mode
+     FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
+     WHERE s.id = ?`
+  ).bind(sessionId).first();
+  if (!session) return;
+
+  if (session.status === 'completed' || session.status === 'declined') {
+    return;
+  }
+
+  const questions = safeJsonParse(session.questions_json, []);
+  const answers = safeJsonParse(session.answers_json, {});
+  const evalRes = evaluateConsentAndAlerts(questions, answers);
+  const finalStatus = evalRes.consentOutcome === 'declined' ? 'declined' : 'completed';
+
+  await env.DB.prepare(
+    `UPDATE sessions
+     SET status = ?, consent_outcome = ?, has_alert_flag = ?, alert_summary = ?, confirmed_at = ?, last_wamid = ?, updated_at = ?
+     WHERE id = ?`
+  ).bind(finalStatus, evalRes.consentOutcome, evalRes.hasAlertFlag, evalRes.alertSummary, ts, wamid || session.last_wamid || '', ts, sessionId).run();
+
+  await recordAuditEvent(env, {
+    wamid: wamid || '',
+    caregiver_phone: caregiverPhone || session.caregiver_phone,
+    student_id: session.student_id,
+    form_id: session.form_id,
+    session_id: session.id,
+    action: finalStatus === 'declined' ? 'CONSENT_DECLINED_CONFIRMED' : 'CONSENT_CONFIRMED',
+    value_text: JSON.stringify(answers),
+    file_sha256: session.file_sha256 || ''
+  });
+
+  // Apply dual-caregiver 'either' rule: mark sibling caregiver's pending session as superseded
+  if (session.dual_caregiver_mode === 'either') {
+    const { results: others } = await env.DB.prepare(
+      `SELECT id FROM sessions WHERE form_id = ? AND student_id = ? AND id != ? AND status NOT IN ('completed', 'declined', 'superseded')`
+    ).bind(session.form_id, session.student_id, session.id).all();
+    for (const o of others || []) {
+      await env.DB.prepare(`UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ?`).bind(ts, o.id).run();
+      await syncSessionToOutbox(env, o.id);
+    }
+  }
+
+  await syncSessionToOutbox(env, session.id);
+
+  if (caregiverPhone) {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: {
+        body: `✅ *Thank you! Your response has been recorded.*\nForm: *${session.title}*\nStudent: *${session.student_name}*\nStatus: *${finalStatus.toUpperCase()}*\nRef: \`${session.id}\``
+      }
+    });
+    await promptNextQueuedFormIfAny(env, caregiverPhone);
+  }
+}
+
+async function downloadMetaMediaToDrive(env, mediaId, formId, studentId, fileName) {
+  if (!env.WA_ACCESS_TOKEN) return { fileName, driveFileUrl: '', fileSha256: '' };
+  try {
+    const metaRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`, {
+      headers: { Authorization: `Bearer ${env.WA_ACCESS_TOKEN}` }
+    });
+    const metaJson = await metaRes.json();
+    if (!metaJson.url) return { fileName, driveFileUrl: '', fileSha256: '' };
+
+    const fileRes = await fetch(metaJson.url, {
+      headers: { Authorization: `Bearer ${env.WA_ACCESS_TOKEN}` }
+    });
+    const buf = new Uint8Array(await fileRes.arrayBuffer());
+    let bin = '';
+    for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+    const base64Data = btoa(bin);
+    const gasRes = await callSignedGas(env, 'uploadCaregiverMedia', {
+      formId,
+      studentId,
+      fileName,
+      mimeType: metaJson.mime_type || 'application/octet-stream',
+      base64Data
+    });
+    return gasRes.ok ? gasRes : { fileName, driveFileUrl: '', fileSha256: '' };
+  } catch {
+    return { fileName, driveFileUrl: '', fileSha256: '' };
+  }
+}
+
+// =========================================================
+// DISPATCH QUEUE DRAINER & SYNC OUTBOX DRAINER (CRON)
+// =========================================================
+
+async function claimDispatchBatch(env, limit = MAX_CRON_DISPATCH_BATCH) {
+  const ts = nowSec();
+  // Reset any jobs stuck in 'sending' for >5 min
+  await env.DB.prepare(
+    `UPDATE dispatch_queue SET status = 'pending', updated_at = ?
+     WHERE status = 'sending' AND claimed_at < ? AND attempts < 3`
+  ).bind(ts, ts - 300).run();
+
+  const { results: jobs } = await env.DB.prepare(
+    `SELECT * FROM dispatch_queue WHERE status = 'pending' AND attempts < 3 ORDER BY created_at ASC LIMIT ?`
+  ).bind(limit).all();
+
+  if (!jobs || jobs.length === 0) return [];
+  const ids = jobs.map((j) => j.id);
+  const placeholders = ids.map(() => '?').join(',');
+  await env.DB.prepare(
+    `UPDATE dispatch_queue SET status = 'sending', claimed_at = ?, attempts = attempts + 1, updated_at = ? WHERE id IN (${placeholders})`
+  ).bind(ts, ts, ...ids).run();
+
+  return jobs;
+}
+
+async function drainDispatchQueue(env, limit = MAX_CRON_DISPATCH_BATCH) {
+  const jobs = await claimDispatchBatch(env, limit);
+  if (!jobs.length) return { claimed: 0, sent: 0, failed: 0 };
+
+  let sent = 0;
+  let failed = 0;
+  const ts = nowSec();
+
+  for (const job of jobs) {
+    const payload = safeJsonParse(job.payload_json, null);
+    if (!payload) continue;
+    const res = await sendWhatsAppMessage(env, payload);
+    if (res.ok) {
+      sent++;
+      await env.DB.prepare(
+        `UPDATE dispatch_queue SET status = 'sent', wamid = ?, updated_at = ? WHERE id = ?`
+      ).bind(res.wamid, ts, job.id).run();
+      await env.DB.prepare(
+        `UPDATE sessions SET status = CASE WHEN status = 'queued' THEN 'sent' ELSE status END, last_wamid = ?, updated_at = ? WHERE id = ?`
+      ).bind(res.wamid, ts, job.session_id).run();
+    } else {
+      failed++;
+      const terminal = job.attempts >= 2 || res.errorCode === 'WA_NOT_CONFIGURED';
+      await env.DB.prepare(
+        `UPDATE dispatch_queue SET status = ?, error_code = ?, error_message = ?, updated_at = ? WHERE id = ?`
+      ).bind(terminal ? 'failed' : 'pending', res.errorCode, res.errorMessage, ts, job.id).run();
+      if (terminal) {
+        await env.DB.prepare(
+          `UPDATE sessions SET status = 'failed', error_code = ?, error_message = ?, updated_at = ?
+           WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+        ).bind(res.errorCode, res.errorMessage, ts, job.session_id).run();
+        await syncSessionToOutbox(env, job.session_id);
+      }
+    }
+  }
+  return { claimed: jobs.length, sent, failed };
+}
+
+async function drainSyncOutbox(env, limit = MAX_CRON_SYNC_BATCH) {
+  if (!env.GAS_URL || !env.WORKER_HMAC_SECRET) return { skipped: true };
+  const { results: items } = await env.DB.prepare(
+    `SELECT * FROM sync_outbox WHERE status = 'pending' ORDER BY id ASC LIMIT ?`
+  ).bind(limit).all();
+  if (!items || items.length === 0) return { flushed: 0 };
+
+  const batch = items.map((r) => ({
+    table_name: r.table_name,
+    op: r.op,
+    row_id: r.row_id,
+    payload: safeJsonParse(r.payload_json, {})
+  }));
+
+  const gasRes = await callSignedGas(env, 'sheetsSync', { items: batch });
+  const ts = nowSec();
+  const ids = items.map((r) => r.id);
+  const placeholders = ids.map(() => '?').join(',');
+
+  if (gasRes && gasRes.ok) {
+    await env.DB.prepare(
+      `UPDATE sync_outbox SET status = 'synced', updated_at = ? WHERE id IN (${placeholders})`
+    ).bind(ts, ...ids).run();
+    if (gasRes.spreadsheetUrl) await setSetting(env, 'gas_spreadsheet_url', gasRes.spreadsheetUrl);
+    await setSetting(env, 'gas_last_sync_at', new Date().toISOString());
+    return { flushed: items.length, ok: true };
+  } else {
+    const errText = String(gasRes?.error || 'GAS sync error').slice(0, 250);
+    await env.DB.prepare(
+      `UPDATE sync_outbox
+       SET attempts = attempts + 1,
+           status = CASE WHEN attempts + 1 >= 5 THEN 'dead_letter' ELSE 'pending' END,
+           last_error = ?,
+           updated_at = ?
+       WHERE id IN (${placeholders})`
+    ).bind(errText, ts, ...ids).run();
+    return { flushed: 0, ok: false, error: errText };
+  }
+}
+
+// =========================================================
+// SINGLE-ORIGIN REVERSE PROXY (AI STUDIO PRIMARY -> GITHUB PAGES FAILOVER)
+// =========================================================
+
+async function checkPrimaryOriginHealth(env, forceCheck = false) {
+  const primary = (env.PRIMARY_ORIGIN || '').replace(/\/+$/, '');
+  if (!primary) {
+    proxyHealth.mode = 'failover';
+    proxyHealth.lastError = 'PRIMARY_ORIGIN not configured';
+    return 'failover';
+  }
+  const now = Date.now();
+  if (!forceCheck && now - proxyHealth.checkedAt < HEALTH_CACHE_TTL_MS) {
+    return proxyHealth.mode;
+  }
+  proxyHealth.checkedAt = now;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), HEALTH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${primary}/api/health?_probe=${now}`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal
+    });
+    if (res.ok) {
+      proxyHealth.consecutiveFailures = 0;
+      proxyHealth.consecutiveSuccesses += 1;
+      proxyHealth.lastError = '';
+      if (proxyHealth.mode === 'failover' && proxyHealth.consecutiveSuccesses >= FAILBACK_STRIKES) {
+        proxyHealth.mode = 'primary';
+      }
+    } else {
+      throw new Error(`HTTP ${res.status}`);
+    }
+  } catch (err) {
+    proxyHealth.consecutiveSuccesses = 0;
+    proxyHealth.consecutiveFailures += 1;
+    proxyHealth.lastError = String(err?.message || err);
+    if (proxyHealth.consecutiveFailures >= FAILOVER_STRIKES) {
+      proxyHealth.mode = 'failover';
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+  return proxyHealth.mode;
+}
+
+async function handleProxyRequest(request, env) {
+  const url = new URL(request.url);
+  const simulateFailover = env.APP_ENV === 'Dev' && url.searchParams.get('simulate_failover') === '1';
+
+  // WebSocket upgrade passes directly to AI Studio primary when healthy
+  if ((request.headers.get('Upgrade') || '').toLowerCase() === 'websocket') {
+    const primary = (env.PRIMARY_ORIGIN || '').replace(/\/+$/, '');
+    if (!primary || simulateFailover || proxyHealth.mode === 'failover') {
+      return new Response('Realtime WebSocket temporarily unavailable (failover active)', { status: 503 });
+    }
+    const target = `${primary}${url.pathname}${url.search}`;
+    return fetch(target, request);
+  }
+
+  let mode = simulateFailover ? 'failover' : await checkPrimaryOriginHealth(env, false);
+
+  // Try AI Studio primary first
+  if (mode === 'primary' && env.PRIMARY_ORIGIN) {
+    const primary = env.PRIMARY_ORIGIN.replace(/\/+$/, '');
+    const targetUrl = `${primary}${url.pathname}${url.search}`;
+    try {
+      const upstream = await fetch(targetUrl, {
+        method: request.method,
+        headers: request.headers,
+        body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
+        redirect: 'manual'
+      });
+      if (upstream.status < 500 && upstream.status !== 429) {
+        const headers = new Headers(upstream.headers);
+        headers.set('X-Consent-Backend', 'ai-studio');
+        headers.set('X-Consent-Env', env.APP_ENV || 'Dev');
+        return new Response(upstream.body, { status: upstream.status, headers });
+      }
+      // Record failure & fall through immediately to GitHub Pages
+      proxyHealth.consecutiveFailures += 1;
+      if (proxyHealth.consecutiveFailures >= FAILOVER_STRIKES) proxyHealth.mode = 'failover';
+      mode = 'failover';
+    } catch (err) {
+      proxyHealth.consecutiveFailures += 1;
+      proxyHealth.lastError = String(err?.message || err);
+      if (proxyHealth.consecutiveFailures >= FAILOVER_STRIKES) proxyHealth.mode = 'failover';
+      mode = 'failover';
+    }
+  }
+
+  // Transparent Failover: serve static assets from GitHub Pages on the SAME Worker origin
+  const secondary = (env.SECONDARY_ORIGIN || '').replace(/\/+$/, '');
+  if (!secondary) {
+    return new Response('Both Primary (AI Studio) and Secondary (GitHub Pages) origins are unconfigured.', { status: 503 });
+  }
+  const cleanPath = url.pathname === '/' ? '/index.html' : url.pathname;
+  const targetSecondary = `${secondary}${cleanPath}`;
+  const ghRes = await fetch(targetSecondary, { method: request.method === 'HEAD' ? 'HEAD' : 'GET' });
+  const headers = new Headers(ghRes.headers);
+  headers.set('X-Consent-Backend', 'github-pages-failover');
+  headers.set('X-Consent-Env', env.APP_ENV || 'Dev');
+  headers.delete('content-security-policy');
+  return new Response(ghRes.body, { status: ghRes.status, headers });
+}
+
+// =========================================================
+// REST API ROUTER
+// =========================================================
+
+async function handleApi(request, env, ctx) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method.toUpperCase();
+
+  if (method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: getCorsHeaders(request, env) });
+  }
+
+  await ensureBootstrapAdmin(env);
+
+  // Public health endpoint (always available even when AI Studio is down)
+  if (path === '/api/health' && method === 'GET') {
+    const dbCheck = await env.DB.prepare('SELECT 1 AS ok').first();
+    return jsonResp({
+      ok: Boolean(dbCheck?.ok),
+      service: 'consent-form-worker',
+      env: env.APP_ENV || 'Dev',
+      proxyMode: proxyHealth.mode,
+      proxyLastError: proxyHealth.lastError,
+      primaryOrigin: env.PRIMARY_ORIGIN || '',
+      secondaryOrigin: env.SECONDARY_ORIGIN || '',
+      timestamp: new Date().toISOString()
+    }, 200, request, env);
+  }
+
+  // Public auth config (tells frontend if GIS Google Client ID is enabled)
+  if (path === '/api/auth/config' && method === 'GET') {
+    const settings = await getAllSettings(env);
+    return jsonResp({
+      ok: true,
+      env: env.APP_ENV || 'Dev',
+      schoolName: settings.school_name,
+      googleClientId: settings.google_client_id,
+      waConfigured: settings.wa_configured
+    }, 200, request, env);
+  }
+
+  // Auth: Google Identity Services OAuth
+  if (path === '/api/auth/google' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const idToken = String(body.credential || body.id_token || '');
+    if (!idToken) return jsonResp({ ok: false, error: 'Missing Google credential' }, 400, request, env);
+
+    const verifyRes = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+    if (!verifyRes.ok) return jsonResp({ ok: false, error: 'Invalid Google ID token' }, 401, request, env);
+    const info = await verifyRes.json();
+    const expectedAud = await getSetting(env, 'google_client_id', env.GOOGLE_CLIENT_ID || '');
+    if (expectedAud && info.aud !== expectedAud) {
+      return jsonResp({ ok: false, error: 'Google token audience mismatch' }, 401, request, env);
+    }
+    const email = String(info.email || '').toLowerCase();
+    if (!email || info.email_verified !== 'true') {
+      return jsonResp({ ok: false, error: 'Google email not verified' }, 401, request, env);
+    }
+
+    const user = await env.DB.prepare('SELECT * FROM users WHERE LOWER(email) = ? AND active = 1').bind(email).first();
+    if (!user) {
+      return jsonResp({ ok: false, error: `Account ${email} is not authorized. Ask a School Admin to add you in Settings.` }, 403, request, env);
+    }
+    return issueSessionResponse(user, request, env);
+  }
+
+  // Auth: Email + Password (PBKDF2-SHA256)
+  if (path === '/api/auth/login' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const email = String(body.email || '').trim().toLowerCase();
+    const password = String(body.password || '');
+    if (!email || !password) return jsonResp({ ok: false, error: 'Email and password are required' }, 400, request, env);
+
+    const user = await env.DB.prepare('SELECT * FROM users WHERE LOWER(email) = ? AND active = 1').bind(email).first();
+    if (!user || !(await verifyPassword(password, user.password_hash))) {
+      return jsonResp({ ok: false, error: 'Invalid email or password' }, 401, request, env);
+    }
+    return issueSessionResponse(user, request, env);
+  }
+
+  if (path === '/api/auth/logout' && method === 'POST') {
+    return jsonResp({ ok: true }, 200, request, env, {
+      'Set-Cookie': 'cf_consent_jwt=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0'
+    });
+  }
+
+  // Public tokenized fallback web form (for caregivers without WhatsApp)
+  if (path.startsWith('/api/public/respond/')) {
+    const token = decodeURIComponent(path.slice('/api/public/respond/'.length));
+    return handlePublicFallbackForm(request, env, method, token);
+  }
+
+  // Internal HMAC-signed endpoints (AI Studio accelerator + GAS nightly reconcile)
+  if (path.startsWith('/api/internal/')) {
+    return handleInternalEndpoint(request, env, path, method);
+  }
+
+  // Everything below requires an authenticated Teacher or Admin session
+  const user = await getAuthUser(request, env);
+  if (!user) {
+    return jsonResp({ ok: false, authError: true, error: 'Authentication required' }, 401, request, env);
+  }
+
+  if (path === '/api/auth/me' && method === 'GET') {
+    const settings = await getAllSettings(env);
+    return jsonResp({ ok: true, user, settings }, 200, request, env);
+  }
+
+  // ---------- DIRECTORY & GROUPS ----------
+  if (path === '/api/directory' && method === 'GET') {
+    const { results: students } = await env.DB.prepare(
+      `SELECT * FROM students WHERE status = 'active' ORDER BY class_name ASC, full_name ASC`
+    ).all();
+    const { results: caregivers } = await env.DB.prepare(
+      `SELECT * FROM caregivers ORDER BY full_name ASC`
+    ).all();
+    const { results: links } = await env.DB.prepare(`SELECT * FROM student_caregivers`).all();
+    const { results: groups } = await env.DB.prepare(`SELECT * FROM groups ORDER BY type ASC, name ASC`).all();
+    const { results: groupMembers } = await env.DB.prepare(`SELECT * FROM group_members`).all();
+    return jsonResp({ ok: true, students, caregivers, links, groups, groupMembers }, 200, request, env);
+  }
+
+  if (path === '/api/directory/students' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const fullName = String(body.full_name || '').trim();
+    const className = String(body.class_name || '').trim();
+    if (!fullName || !className) {
+      return jsonResp({ ok: false, error: 'Student full name and class are required' }, 400, request, env);
+    }
+    const ts = nowSec();
+    const studentId = body.id || genId('stu');
+    await env.DB.prepare(
+      `INSERT INTO students (id, student_code, full_name, class_name, grade, academic_year, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         student_code = excluded.student_code, full_name = excluded.full_name,
+         class_name = excluded.class_name, grade = excluded.grade,
+         academic_year = excluded.academic_year, updated_at = excluded.updated_at`
+    ).bind(
+      studentId, String(body.student_code || ''), fullName, className,
+      String(body.grade || ''), String(body.academic_year || new Date().getFullYear()), ts, ts
+    ).run();
+
+    const defaultCC = await getSetting(env, 'default_country_code', '65');
+    const caregiverInputs = Array.isArray(body.caregivers) ? body.caregivers : [];
+    for (let i = 0; i < caregiverInputs.length; i++) {
+      const c = caregiverInputs[i];
+      const phone = normalizePhoneE164(c.phone_e164 || c.phone, defaultCC);
+      if (!phone) continue;
+      let cg = await env.DB.prepare('SELECT id FROM caregivers WHERE phone_e164 = ?').bind(phone).first();
+      const cgId = cg ? cg.id : genId('cg');
+      if (!cg) {
+        await env.DB.prepare(
+          `INSERT INTO caregivers (id, full_name, phone_e164, email, preferred_lang, opt_in_status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, 'opted_in', ?, ?)`
+        ).bind(cgId, String(c.full_name || 'Parent/Guardian').trim(), phone, String(c.email || ''), String(c.preferred_lang || 'en'), ts, ts).run();
+      } else if (c.full_name) {
+        await env.DB.prepare(`UPDATE caregivers SET full_name = ?, updated_at = ? WHERE id = ?`)
+          .bind(String(c.full_name).trim(), ts, cgId).run();
+      }
+      await env.DB.prepare(
+        `INSERT OR REPLACE INTO student_caregivers (student_id, caregiver_id, relationship, is_primary)
+         VALUES (?, ?, ?, ?)`
+      ).bind(studentId, cgId, String(c.relationship || 'Parent/Guardian'), i === 0 ? 1 : 0).run();
+
+      await enqueueOutbox(env, 'Directory', 'upsert', `${studentId}_${cgId}`, {
+        student_id: studentId,
+        student_code: String(body.student_code || ''),
+        student_name: fullName,
+        class_name: className,
+        grade: String(body.grade || ''),
+        caregiver_id: cgId,
+        caregiver_name: String(c.full_name || 'Parent/Guardian').trim(),
+        phone_e164: phone,
+        relationship: String(c.relationship || 'Parent/Guardian'),
+        preferred_lang: String(c.preferred_lang || 'en'),
+        opt_in_status: 'opted_in',
+        updated_utc: new Date().toISOString()
+      });
+    }
+    return jsonResp({ ok: true, id: studentId }, 200, request, env);
+  }
+
+  if (path.startsWith('/api/directory/students/') && method === 'DELETE') {
+    const sid = decodeURIComponent(path.slice('/api/directory/students/'.length));
+    await env.DB.prepare(`UPDATE students SET status = 'archived', updated_at = ? WHERE id = ?`).bind(nowSec(), sid).run();
+    return jsonResp({ ok: true }, 200, request, env);
+  }
+
+  if (path === '/api/directory/import-csv' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    const defaultCC = await getSetting(env, 'default_country_code', '65');
+    const ts = nowSec();
+    let importedStudents = 0;
+    let linkedCaregivers = 0;
+    const errors = [];
+
+    for (let idx = 0; idx < rows.length; idx++) {
+      const r = rows[idx];
+      const fullName = String(r.student_name || r.full_name || '').trim();
+      const className = String(r.class_name || r.class || '').trim();
+      if (!fullName || !className) {
+        errors.push(`Row ${idx + 1}: Missing student_name or class_name`);
+        continue;
+      }
+      const studentId = genId('stu');
+      await env.DB.prepare(
+        `INSERT INTO students (id, student_code, full_name, class_name, grade, academic_year, status, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+      ).bind(studentId, String(r.student_code || ''), fullName, className, String(r.grade || ''), String(r.academic_year || new Date().getFullYear()), ts, ts).run();
+      importedStudents++;
+
+      const cgPairs = [
+        { name: r.caregiver1_name || r.caregiver_name, phone: r.caregiver1_phone || r.phone, rel: r.caregiver1_rel || 'Parent/Guardian', primary: 1 },
+        { name: r.caregiver2_name, phone: r.caregiver2_phone, rel: r.caregiver2_rel || 'Parent/Guardian', primary: 0 }
+      ];
+      for (const pair of cgPairs) {
+        const phone = normalizePhoneE164(pair.phone, defaultCC);
+        if (!phone) continue;
+        let cg = await env.DB.prepare('SELECT id, full_name FROM caregivers WHERE phone_e164 = ?').bind(phone).first();
+        const cgId = cg ? cg.id : genId('cg');
+        if (!cg) {
+          await env.DB.prepare(
+            `INSERT INTO caregivers (id, full_name, phone_e164, preferred_lang, opt_in_status, created_at, updated_at)
+             VALUES (?, ?, ?, 'en', 'opted_in', ?, ?)`
+          ).bind(cgId, String(pair.name || 'Parent/Guardian').trim(), phone, ts, ts).run();
+        }
+        await env.DB.prepare(
+          `INSERT OR REPLACE INTO student_caregivers (student_id, caregiver_id, relationship, is_primary) VALUES (?, ?, ?, ?)`
+        ).bind(studentId, cgId, pair.rel, pair.primary).run();
+        linkedCaregivers++;
+
+        await enqueueOutbox(env, 'Directory', 'upsert', `${studentId}_${cgId}`, {
+          student_id: studentId,
+          student_code: String(r.student_code || ''),
+          student_name: fullName,
+          class_name: className,
+          grade: String(r.grade || ''),
+          caregiver_id: cgId,
+          caregiver_name: String(pair.name || cg?.full_name || 'Parent/Guardian').trim(),
+          phone_e164: phone,
+          relationship: pair.rel,
+          preferred_lang: 'en',
+          opt_in_status: 'opted_in',
+          updated_utc: new Date().toISOString()
+        });
+      }
+    }
+    return jsonResp({ ok: true, importedStudents, linkedCaregivers, errors }, 200, request, env);
+  }
+
+  if (path === '/api/directory/groups' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const name = String(body.name || '').trim();
+    if (!name) return jsonResp({ ok: false, error: 'Group name is required' }, 400, request, env);
+    const gid = body.id || genId('grp');
+    const ts = nowSec();
+    await env.DB.prepare(
+      `INSERT INTO groups (id, name, type, owner_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, type = excluded.type, updated_at = excluded.updated_at`
+    ).bind(gid, name, ['class', 'cca', 'custom'].includes(body.type) ? body.type : 'custom', user.id, ts, ts).run();
+
+    if (Array.isArray(body.student_ids)) {
+      await env.DB.prepare('DELETE FROM group_members WHERE group_id = ?').bind(gid).run();
+      for (const sid of body.student_ids) {
+        await env.DB.prepare('INSERT OR IGNORE INTO group_members (group_id, student_id) VALUES (?, ?)').bind(gid, sid).run();
+      }
+    }
+    return jsonResp({ ok: true, id: gid }, 200, request, env);
+  }
+
+  if (path.startsWith('/api/directory/groups/') && method === 'DELETE') {
+    const gid = decodeURIComponent(path.slice('/api/directory/groups/'.length));
+    await env.DB.prepare('DELETE FROM groups WHERE id = ?').bind(gid).run();
+    return jsonResp({ ok: true }, 200, request, env);
+  }
+
+  // ---------- FORMS & DISPATCH ----------
+  if (path === '/api/forms' && method === 'GET') {
+    const query = user.role === 'admin'
+      ? `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by ORDER BY f.updated_at DESC`
+      : `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by WHERE f.created_by = ? ORDER BY f.updated_at DESC`;
+    const stmt = user.role === 'admin' ? env.DB.prepare(query) : env.DB.prepare(query).bind(user.id);
+    const { results: forms } = await stmt.all();
+
+    const { results: stats } = await env.DB.prepare(
+      `SELECT form_id,
+              COUNT(*) AS total,
+              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+              SUM(CASE WHEN status = 'declined' THEN 1 ELSE 0 END) AS declined,
+              SUM(CASE WHEN status IN ('in_progress', 'awaiting_confirmation') THEN 1 ELSE 0 END) AS in_progress,
+              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+              SUM(CASE WHEN has_alert_flag = 1 THEN 1 ELSE 0 END) AS alerts
+       FROM sessions GROUP BY form_id`
+    ).all();
+    const statMap = Object.fromEntries((stats || []).map((s) => [s.form_id, s]));
+
+    const enriched = (forms || []).map((f) => ({
+      ...f,
+      questions: safeJsonParse(f.questions_json, []),
+      stats: statMap[f.id] || { total: 0, completed: 0, declined: 0, in_progress: 0, failed: 0, alerts: 0 }
+    }));
+    return jsonResp({ ok: true, forms: enriched }, 200, request, env);
+  }
+
+  if (path === '/api/forms/upload-reference' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    if (!body.base64Data || !body.fileName) {
+      return jsonResp({ ok: false, error: 'Missing file data' }, 400, request, env);
+    }
+    const gasRes = await callSignedGas(env, 'uploadReferenceFile', {
+      formId: body.formId || genId('frm'),
+      fileName: body.fileName,
+      mimeType: body.mimeType || 'application/pdf',
+      base64Data: body.base64Data,
+      waPhoneNumberId: env.WA_PHONE_NUMBER_ID || '',
+      waAccessToken: env.WA_ACCESS_TOKEN || ''
+    });
+    if (!gasRes.ok) {
+      return jsonResp({ ok: false, error: gasRes.error || 'Failed to upload reference file to Google Drive' }, 502, request, env);
+    }
+    return jsonResp(gasRes, 200, request, env);
+  }
+
+  if (path === '/api/forms' && method === 'POST') {
+    const body = await request.json().catch(() => ({}));
+    const title = String(body.title || '').trim();
+    const questions = Array.isArray(body.questions) ? body.questions : [];
+    if (!title || questions.length === 0) {
+      return jsonResp({ ok: false, error: 'Form title and at least one question are required' }, 400, request, env);
+    }
+    const ts = nowSec();
+    const id = body.id || genId('frm');
+    const existing = body.id ? await env.DB.prepare('SELECT short_code FROM forms WHERE id = ?').bind(body.id).first() : null;
+    const shortCode = existing?.short_code || genShortCode();
+    const senderLabel = String(body.sender_label || `${user.name}${user.department ? ' (' + user.department + ')' : ''}`).trim();
+
+    await env.DB.prepare(
+      `INSERT INTO forms (
+         id, short_code, title, description, sender_label, created_by, deadline_at,
+         dual_caregiver_mode, dispatch_mode, drive_file_id, drive_file_url, drive_file_name,
+         drive_file_mime, file_sha256, wa_media_id, wa_media_uploaded_at, questions_json,
+         target_summary, status, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         title = excluded.title, description = excluded.description, sender_label = excluded.sender_label,
+         deadline_at = excluded.deadline_at, dual_caregiver_mode = excluded.dual_caregiver_mode,
+         dispatch_mode = excluded.dispatch_mode, drive_file_id = excluded.drive_file_id,
+         drive_file_url = excluded.drive_file_url, drive_file_name = excluded.drive_file_name,
+         drive_file_mime = excluded.drive_file_mime, file_sha256 = excluded.file_sha256,
+         wa_media_id = excluded.wa_media_id, wa_media_uploaded_at = excluded.wa_media_uploaded_at,
+         questions_json = excluded.questions_json, target_summary = excluded.target_summary,
+         status = excluded.status, updated_at = excluded.updated_at`
+    ).bind(
+      id, shortCode, title, String(body.description || ''), senderLabel, user.id,
+      body.deadline_at ? Number(body.deadline_at) : null,
+      body.dual_caregiver_mode === 'both' ? 'both' : 'either',
+      body.dispatch_mode === 'caregiver_link' ? 'caregiver_link' : 'template_push',
+      String(body.drive_file_id || ''), String(body.drive_file_url || ''), String(body.drive_file_name || ''),
+      String(body.drive_file_mime || ''), String(body.file_sha256 || ''),
+      String(body.wa_media_id || ''), Number(body.wa_media_uploaded_at || 0),
+      JSON.stringify(questions), String(body.target_summary || ''),
+      body.status || 'draft', ts, ts
+    ).run();
+
+    await enqueueOutbox(env, 'Forms', 'upsert', id, {
+      form_id: id,
+      short_code: shortCode,
+      title,
+      sender_label: senderLabel,
+      created_by: user.email,
+      deadline_utc: isoFromSec(body.deadline_at),
+      dual_caregiver_mode: body.dual_caregiver_mode === 'both' ? 'both' : 'either',
+      dispatch_mode: body.dispatch_mode === 'caregiver_link' ? 'caregiver_link' : 'template_push',
+      drive_file_name: String(body.drive_file_name || ''),
+      drive_file_url: String(body.drive_file_url || ''),
+      file_sha256: String(body.file_sha256 || ''),
+      wa_media_id: String(body.wa_media_id || ''),
+      status: body.status || 'draft',
+      question_count: questions.length,
+      updated_utc: new Date().toISOString()
+    });
+
+    return jsonResp({ ok: true, id, short_code: shortCode }, 200, request, env);
+  }
+
+  // Send Form in 1 Click
+  const sendMatch = path.match(/^\/api\/forms\/([^/]+)\/send$/);
+  if (sendMatch && method === 'POST') {
+    const formId = decodeURIComponent(sendMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const classNames = Array.isArray(body.class_names) ? body.class_names : [];
+    const groupIds = Array.isArray(body.group_ids) ? body.group_ids : [];
+    const studentIds = new Set(Array.isArray(body.student_ids) ? body.student_ids : []);
+
+    if (body.all_students) {
+      const { results } = await env.DB.prepare(`SELECT id FROM students WHERE status = 'active'`).all();
+      for (const r of results || []) studentIds.add(r.id);
+    }
+    for (const cls of classNames) {
+      const { results } = await env.DB.prepare(`SELECT id FROM students WHERE class_name = ? AND status = 'active'`).bind(cls).all();
+      for (const r of results || []) studentIds.add(r.id);
+    }
+    for (const gid of groupIds) {
+      const { results } = await env.DB.prepare(`SELECT student_id FROM group_members WHERE group_id = ?`).bind(gid).all();
+      for (const r of results || []) studentIds.add(r.student_id);
+    }
+
+    if (studentIds.size === 0) {
+      return jsonResp({ ok: false, error: 'Select at least one student, class, or group to send to.' }, 400, request, env);
+    }
+
+    const settings = await getAllSettings(env);
+    const ts = nowSec();
+    await env.DB.prepare(`UPDATE forms SET status = 'active', updated_at = ? WHERE id = ?`).bind(ts, formId).run();
+
+    let queuedSessions = 0;
+    let queuedMessages = 0;
+    const phoneRankCounter = {};
+
+    for (const sid of studentIds) {
+      const stu = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(sid).first();
+      if (!stu) continue;
+      const { results: cgs } = await env.DB.prepare(
+        `SELECT cg.*, sc.is_primary FROM caregivers cg
+         JOIN student_caregivers sc ON sc.caregiver_id = cg.id
+         WHERE sc.student_id = ? AND cg.opt_in_status != 'opted_out'
+         ORDER BY sc.is_primary DESC`
+      ).bind(sid).all();
+
+      for (const cg of cgs || []) {
+        const existing = await env.DB.prepare(
+          'SELECT id FROM sessions WHERE form_id = ? AND student_id = ? AND caregiver_id = ?'
+        ).bind(formId, sid, cg.id).first();
+        if (existing) continue;
+
+        const rank = phoneRankCounter[cg.phone_e164] || 0;
+        phoneRankCounter[cg.phone_e164] = rank + 1;
+
+        const sessionId = genId('ses');
+        const fallbackToken = genId('fb') + genShortCode();
+        await env.DB.prepare(
+          `INSERT INTO sessions (id, form_id, student_id, caregiver_id, caregiver_phone, fallback_token, status, queue_rank, current_q_idx, answers_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, '{}', ?, ?)`
+        ).bind(sessionId, formId, sid, cg.id, cg.phone_e164, fallbackToken, rank, ts, ts).run();
+        queuedSessions++;
+
+        if (form.dispatch_mode !== 'caregiver_link') {
+          const payload = buildInviteTemplatePayload(settings, form, stu.full_name, cg.full_name, {
+            id: sessionId,
+            caregiver_phone: cg.phone_e164
+          });
+          await env.DB.prepare(
+            `INSERT INTO dispatch_queue (id, form_id, session_id, to_phone, kind, payload_json, status, attempts, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'invite', ?, 'pending', 0, ?, ?)`
+          ).bind(genId('job'), formId, sessionId, cg.phone_e164, JSON.stringify(payload), ts, ts).run();
+          queuedMessages++;
+        }
+
+        await syncSessionToOutbox(env, sessionId);
+      }
+    }
+
+    // Opportunistically drain first micro-batch immediately in background
+    if (queuedMessages > 0 && env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN) {
+      ctx.waitUntil(drainDispatchQueue(env, 25));
+    }
+
+    return jsonResp({
+      ok: true,
+      queuedSessions,
+      queuedMessages,
+      waConfigured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN),
+      caregiverStartLink: settings.wa_display_phone
+        ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
+        : ''
+    }, 200, request, env);
+  }
+
+  // 1-Click Remind Non-Responders
+  const remindMatch = path.match(/^\/api\/forms\/([^/]+)\/remind$/);
+  if (remindMatch && method === 'POST') {
+    const formId = decodeURIComponent(remindMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+
+    const settings = await getAllSettings(env);
+    const ts = nowSec();
+    const { results: pending } = await env.DB.prepare(
+      `SELECT s.*, st.full_name AS student_name, cg.full_name AS caregiver_name
+       FROM sessions s
+       JOIN students st ON st.id = s.student_id
+       JOIN caregivers cg ON cg.id = s.caregiver_id
+       WHERE s.form_id = ? AND s.status IN ('queued', 'sent', 'delivered', 'read', 'in_progress', 'awaiting_confirmation')
+         AND (s.last_reminded_at = 0 OR s.last_reminded_at < ?)`
+    ).bind(formId, ts - 1800).all();
+
+    let queued = 0;
+    for (const s of pending || []) {
+      const inWindow = s.window_expires_at && s.window_expires_at > ts + 300;
+      const payload = inWindow
+        ? {
+            to: s.caregiver_phone.replace(/^\+/, ''),
+            type: 'interactive',
+            interactive: {
+              type: 'button',
+              body: { text: `⏰ Friendly Reminder: Please complete *${form.title}* (${form.sender_label}) for *${s.student_name}*.` },
+              action: { buttons: [{ type: 'reply', reply: { id: `cmd:start:${s.id}`, title: 'Resume Form' } }] }
+            }
+          }
+        : buildReminderTemplatePayload(settings, form, s.student_name, s.caregiver_name, s);
+
+      await env.DB.prepare(
+        `INSERT INTO dispatch_queue (id, form_id, session_id, to_phone, kind, payload_json, status, attempts, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'reminder', ?, 'pending', 0, ?, ?)`
+      ).bind(genId('job'), formId, s.id, s.caregiver_phone, JSON.stringify(payload), ts, ts).run();
+      await env.DB.prepare(`UPDATE sessions SET last_reminded_at = ?, updated_at = ? WHERE id = ?`).bind(ts, ts, s.id).run();
+      queued++;
+    }
+
+    if (queued > 0 && env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN) {
+      ctx.waitUntil(drainDispatchQueue(env, 25));
+    }
+    return jsonResp({ ok: true, remindedCount: queued }, 200, request, env);
+  }
+
+  // Form Dashboard & Analytics
+  const dashMatch = path.match(/^\/api\/forms\/([^/]+)\/dashboard$/);
+  if (dashMatch && method === 'GET') {
+    const formId = decodeURIComponent(dashMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+
+    const { results: sessions } = await env.DB.prepare(
+      `SELECT s.*, st.full_name AS student_name, st.class_name, cg.full_name AS caregiver_name
+       FROM sessions s
+       JOIN students st ON st.id = s.student_id
+       JOIN caregivers cg ON cg.id = s.caregiver_id
+       WHERE s.form_id = ?
+       ORDER BY st.class_name ASC, st.full_name ASC`
+    ).bind(formId).all();
+
+    const questions = safeJsonParse(form.questions_json, []);
+    const funnel = { total: 0, queued: 0, sent: 0, delivered: 0, read: 0, in_progress: 0, completed: 0, declined: 0, superseded: 0, failed: 0, alerts: 0 };
+    const questionStats = {};
+    for (const q of questions) {
+      questionStats[q.id] = { id: q.id, prompt: q.prompt, shortLabel: q.shortLabel || q.prompt.slice(0, 40), type: q.type, counts: {}, totalAnswered: 0 };
+    }
+
+    for (const s of sessions || []) {
+      funnel.total++;
+      if (s.status === 'awaiting_confirmation') funnel.in_progress++;
+      else if (funnel[s.status] !== undefined) funnel[s.status]++;
+      if (s.has_alert_flag) funnel.alerts++;
+
+      const ans = safeJsonParse(s.answers_json, {});
+      for (const [qid, valObj] of Object.entries(ans)) {
+        if (!questionStats[qid]) continue;
+        questionStats[qid].totalAnswered++;
+        const lbl = typeof valObj === 'object' ? String(valObj.label || valObj.value || '') : String(valObj);
+        if (['buttons', 'consent', 'list'].includes(questionStats[qid].type)) {
+          questionStats[qid].counts[lbl] = (questionStats[qid].counts[lbl] || 0) + 1;
+        }
+      }
+    }
+
+    const tip = await env.DB.prepare('SELECT entry_hash FROM audit_events WHERE form_id = ? ORDER BY seq DESC LIMIT 1').bind(formId).first();
+    const settings = await getAllSettings(env);
+
+    return jsonResp({
+      ok: true,
+      form: { ...form, questions },
+      funnel,
+      questionStats: Object.values(questionStats),
+      sessions: (sessions || []).map((s) => ({
+        ...s,
+        answers: safeJsonParse(s.answers_json, {}),
+        confirmed_utc: isoFromSec(s.confirmed_at)
+      })),
+      chainTipHash: tip?.entry_hash || '',
+      caregiverStartLink: settings.wa_display_phone
+        ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
+        : ''
+    }, 200, request, env);
+  }
+
+  // Export CSV
+  const csvMatch = path.match(/^\/api\/forms\/([^/]+)\/export-csv$/);
+  if (csvMatch && method === 'GET') {
+    const formId = decodeURIComponent(csvMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    const questions = safeJsonParse(form.questions_json, []);
+    const { results: sessions } = await env.DB.prepare(
+      `SELECT s.*, st.full_name AS student_name, st.class_name, cg.full_name AS caregiver_name
+       FROM sessions s JOIN students st ON st.id = s.student_id JOIN caregivers cg ON cg.id = s.caregiver_id
+       WHERE s.form_id = ? ORDER BY st.class_name ASC, st.full_name ASC`
+    ).bind(formId).all();
+
+    const csvEsc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const headers = ['Student', 'Class', 'Caregiver', 'Phone', 'Status', 'Outcome', 'Alert', 'Confirmed UTC', 'WAMID', ...questions.map((q) => q.shortLabel || q.prompt)];
+    const lines = [headers.map(csvEsc).join(',')];
+    for (const s of sessions || []) {
+      const ans = safeJsonParse(s.answers_json, {});
+      const row = [
+        s.student_name, s.class_name, s.caregiver_name, s.caregiver_phone, s.status,
+        s.consent_outcome, s.alert_summary, isoFromSec(s.confirmed_at), s.last_wamid,
+        ...questions.map((q) => {
+          const a = ans[q.id];
+          return typeof a === 'object' ? (a.label || a.value || '') : (a ?? '');
+        })
+      ];
+      lines.push(row.map(csvEsc).join(','));
+    }
+    return new Response(lines.join('\n'), {
+      status: 200,
+      headers: {
+        'Content-Type': 'text/csv; charset=utf-8',
+        'Content-Disposition': `attachment; filename="consent_${form.short_code}.csv"`,
+        ...getCorsHeaders(request, env)
+      }
+    });
+  }
+
+  // Export Printable SHA-256 PDF Audit Report to Drive
+  const pdfMatch = path.match(/^\/api\/forms\/([^/]+)\/export-pdf$/);
+  if (pdfMatch && method === 'POST') {
+    const formId = decodeURIComponent(pdfMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    const { results: sessions } = await env.DB.prepare(
+      `SELECT s.*, st.full_name AS student_name, st.class_name, cg.full_name AS caregiver_name
+       FROM sessions s JOIN students st ON st.id = s.student_id JOIN caregivers cg ON cg.id = s.caregiver_id
+       WHERE s.form_id = ? ORDER BY st.class_name ASC, st.full_name ASC`
+    ).bind(formId).all();
+    const tip = await env.DB.prepare('SELECT entry_hash FROM audit_events WHERE form_id = ? ORDER BY seq DESC LIMIT 1').bind(formId).first();
+
+    const mapped = (sessions || []).map((s) => {
+      const ans = safeJsonParse(s.answers_json, {});
+      const summary = Object.entries(ans).map(([k, v]) => `${k}: ${typeof v === 'object' ? (v.label || v.value || '') : v}`).join(' | ');
+      return { ...s, answers_summary: summary, confirmed_utc: isoFromSec(s.confirmed_at) };
+    });
+
+    const gasRes = await callSignedGas(env, 'exportAuditPdf', {
+      form,
+      sessions: mapped,
+      chainTipHash: tip?.entry_hash || ''
+    });
+    return jsonResp(gasRes, gasRes.ok ? 200 : 502, request, env);
+  }
+
+  // ---------- ADMIN SETTINGS, USERS & SYNC ----------
+  if (path === '/api/admin/settings' && method === 'GET') {
+    const settings = await getAllSettings(env);
+    const outbox = await env.DB.prepare(
+      `SELECT SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+              SUM(CASE WHEN status = 'dead_letter' THEN 1 ELSE 0 END) AS dead_letter,
+              SUM(CASE WHEN status = 'synced' THEN 1 ELSE 0 END) AS synced
+       FROM sync_outbox`
+    ).first();
+    const { results: users } = await env.DB.prepare(
+      `SELECT id, email, name, role, department, active, created_at FROM users ORDER BY role ASC, name ASC`
+    ).all();
+    return jsonResp({
+      ok: true,
+      settings,
+      outbox: outbox || { pending: 0, dead_letter: 0, synced: 0 },
+      users: user.role === 'admin' ? users : [],
+      webhookUrl: `${url.origin}/webhook/whatsapp`,
+      proxyHealth
+    }, 200, request, env);
+  }
+
+  if (path === '/api/admin/settings' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    const body = await request.json().catch(() => ({}));
+    const allowedKeys = [
+      'school_name', 'default_country_code', 'wa_display_phone',
+      'wa_template_invite_doc', 'wa_template_invite_text', 'wa_template_reminder',
+      'wa_template_lang', 'google_client_id'
+    ];
+    for (const k of allowedKeys) {
+      if (body[k] !== undefined) await setSetting(env, k, body[k]);
+    }
+    return jsonResp({ ok: true, settings: await getAllSettings(env) }, 200, request, env);
+  }
+
+  if (path === '/api/admin/users' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    const body = await request.json().catch(() => ({}));
+    const email = String(body.email || '').trim().toLowerCase();
+    const name = String(body.name || '').trim();
+    if (!email || !name) return jsonResp({ ok: false, error: 'Email and name are required' }, 400, request, env);
+    const ts = nowSec();
+    const id = body.id || genId('usr');
+    const pwHash = body.password ? await hashPassword(String(body.password)) : '';
+    const existing = await env.DB.prepare('SELECT id, password_hash FROM users WHERE LOWER(email) = ?').bind(email).first();
+    if (existing) {
+      await env.DB.prepare(
+        `UPDATE users SET name = ?, role = ?, department = ?, password_hash = COALESCE(NULLIF(?, ''), password_hash), active = ?, updated_at = ? WHERE id = ?`
+      ).bind(name, body.role === 'admin' ? 'admin' : 'teacher', String(body.department || ''), pwHash, body.active === false ? 0 : 1, ts, existing.id).run();
+      return jsonResp({ ok: true, id: existing.id }, 200, request, env);
+    }
+    await env.DB.prepare(
+      `INSERT INTO users (id, email, name, role, department, assigned_groups_json, password_hash, active, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, '[]', ?, 1, ?, ?)`
+    ).bind(id, email, name, body.role === 'admin' ? 'admin' : 'teacher', String(body.department || ''), pwHash, ts, ts).run();
+    return jsonResp({ ok: true, id }, 200, request, env);
+  }
+
+  if (path === '/api/admin/sync-now' && method === 'POST') {
+    const res = await drainSyncOutbox(env, MAX_CRON_SYNC_BATCH);
+    return jsonResp({ ok: true, syncResult: res }, 200, request, env);
+  }
+
+  if (path === '/api/admin/init-gas' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    let res = await callSignedGas(env, 'initWorkspace', {}, false);
+    if (!res.ok && String(res.error || '').includes('WORKER_HMAC_SECRET')) {
+      res = await callSignedGas(env, 'initWorkspace', {}, true);
+    }
+    if (res.ok && res.spreadsheetUrl) {
+      await setSetting(env, 'gas_spreadsheet_url', res.spreadsheetUrl);
+    }
+    return jsonResp(res, res.ok ? 200 : 502, request, env);
+  }
+
+  if (path === '/api/admin/test-whatsapp' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    const body = await request.json().catch(() => ({}));
+    const defaultCC = await getSetting(env, 'default_country_code', '65');
+    const phone = normalizePhoneE164(body.phone, defaultCC);
+    if (!phone) return jsonResp({ ok: false, error: 'Valid phone number required' }, 400, request, env);
+    const res = await sendWhatsAppMessage(env, {
+      to: phone.replace(/^\+/, ''),
+      type: 'template',
+      template: { name: body.templateName || 'hello_world', language: { code: 'en_US' } }
+    });
+    return jsonResp(res, res.ok ? 200 : 502, request, env);
+  }
+
+  return jsonResp({ ok: false, error: `Route not found: ${method} ${path}` }, 404, request, env);
+}
+
+async function issueSessionResponse(user, request, env) {
+  const secret = env.JWT_SECRET || env.WORKER_HMAC_SECRET || 'dev-fallback-jwt-secret-change-me';
+  const token = await signJwt({ sub: user.id, email: user.email, role: user.role }, secret);
+  const safeUser = {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role,
+    department: user.department || ''
+  };
+  return jsonResp({ ok: true, user: safeUser, token }, 200, request, env, {
+    'Set-Cookie': `cf_consent_jwt=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${86400 * 7}`
+  });
+}
+
+async function handlePublicFallbackForm(request, env, method, token) {
+  const session = await env.DB.prepare(
+    `SELECT s.*, st.full_name AS student_name, st.class_name, cg.full_name AS caregiver_name,
+            f.title, f.description, f.sender_label, f.drive_file_name, f.drive_file_url,
+            f.file_sha256, f.questions_json, f.deadline_at
+     FROM sessions s
+     JOIN students st ON st.id = s.student_id
+     JOIN caregivers cg ON cg.id = s.caregiver_id
+     JOIN forms f ON f.id = s.form_id
+     WHERE s.fallback_token = ?`
+  ).bind(token).first();
+
+  if (!session) return jsonResp({ ok: false, error: 'Invalid or expired consent link' }, 404, request, env);
+
+  if (method === 'GET') {
+    return jsonResp({
+      ok: true,
+      session: {
+        id: session.id,
+        status: session.status,
+        student_name: session.student_name,
+        class_name: session.class_name,
+        caregiver_name: session.caregiver_name,
+        answers: safeJsonParse(session.answers_json, {}),
+        confirmed_utc: isoFromSec(session.confirmed_at)
+      },
+      form: {
+        id: session.form_id,
+        title: session.title,
+        description: session.description,
+        sender_label: session.sender_label,
+        drive_file_name: session.drive_file_name,
+        drive_file_url: session.drive_file_url,
+        questions: safeJsonParse(session.questions_json, [])
+      }
+    }, 200, request, env);
+  }
+
+  if (method === 'POST') {
+    if (session.status === 'completed' || session.status === 'declined' || session.status === 'superseded') {
+      return jsonResp({ ok: false, error: 'This consent form has already been submitted.' }, 409, request, env);
+    }
+    const body = await request.json().catch(() => ({}));
+    const answers = body.answers && typeof body.answers === 'object' ? body.answers : {};
+    await env.DB.prepare(`UPDATE sessions SET answers_json = ?, status = 'awaiting_confirmation', updated_at = ? WHERE id = ?`)
+      .bind(JSON.stringify(answers), nowSec(), session.id).run();
+    await finalizeSession(env, session.id, '', `web:${token}`);
+    return jsonResp({ ok: true, status: 'completed' }, 200, request, env);
+  }
+
+  return jsonResp({ ok: false, error: 'Method not allowed' }, 405, request, env);
+}
+
+async function handleInternalEndpoint(request, env, path, method) {
+  const secret = env.WORKER_HMAC_SECRET || '';
+  if (!secret) return jsonResp({ ok: false, error: 'Internal HMAC not configured' }, 503, request, env);
+
+  const url = new URL(request.url);
+  if (path === '/api/internal/reconcile' && method === 'GET') {
+    const ts = url.searchParams.get('ts') || '';
+    const sig = url.searchParams.get('sig') || '';
+    if (Math.abs(nowSec() - Number(ts)) > 300) return jsonResp({ ok: false, error: 'Expired' }, 401, request, env);
+    const expected = await hmacSha256Hex(secret, `${ts}.reconcile`);
+    if (!timingSafeEqualStr(expected, sig)) return jsonResp({ ok: false, error: 'Invalid sig' }, 401, request, env);
+
+    const { results } = await env.DB.prepare(
+      `SELECT table_name, op, row_id, payload_json FROM sync_outbox WHERE created_at > ? ORDER BY id ASC LIMIT 200`
+    ).bind(nowSec() - 86400).all();
+    return jsonResp({
+      ok: true,
+      items: (results || []).map((r) => ({
+        table_name: r.table_name,
+        op: r.op,
+        row_id: r.row_id,
+        payload: safeJsonParse(r.payload_json, {})
+      }))
+    }, 200, request, env);
+  }
+
+  // AI Studio fast broadcast accelerator endpoints
+  const raw = await request.text();
+  const reqTs = request.headers.get('X-Internal-Ts') || '';
+  const reqSig = request.headers.get('X-Internal-Sig') || '';
+  if (Math.abs(nowSec() - Number(reqTs)) > 300) return jsonResp({ ok: false, error: 'Expired' }, 401, request, env);
+  const expected = await hmacSha256Hex(secret, `${reqTs}.${raw}`);
+  if (!timingSafeEqualStr(expected, reqSig)) return jsonResp({ ok: false, error: 'Invalid sig' }, 401, request, env);
+
+  if (path === '/api/internal/claim-dispatch' && method === 'POST') {
+    const parsed = safeJsonParse(raw, {});
+    const jobs = await claimDispatchBatch(env, Math.min(Number(parsed.limit || 40), 100));
+    return jsonResp({ ok: true, jobs }, 200, request, env);
+  }
+
+  if (path === '/api/internal/report-dispatch' && method === 'POST') {
+    const parsed = safeJsonParse(raw, {});
+    const results = Array.isArray(parsed.results) ? parsed.results : [];
+    const ts = nowSec();
+    for (const r of results) {
+      if (r.ok) {
+        await env.DB.prepare(`UPDATE dispatch_queue SET status = 'sent', wamid = ?, updated_at = ? WHERE id = ?`)
+          .bind(r.wamid || '', ts, r.jobId).run();
+        await env.DB.prepare(`UPDATE sessions SET status = CASE WHEN status = 'queued' THEN 'sent' ELSE status END, last_wamid = ?, updated_at = ? WHERE id = ?`)
+          .bind(r.wamid || '', ts, r.sessionId).run();
+      } else {
+        await env.DB.prepare(`UPDATE dispatch_queue SET status = 'failed', error_code = ?, error_message = ?, updated_at = ? WHERE id = ?`)
+          .bind(r.errorCode || 'ERR', r.errorMessage || '', ts, r.jobId).run();
+      }
+    }
+    return jsonResp({ ok: true, updated: results.length }, 200, request, env);
+  }
+
+  return jsonResp({ ok: false, error: 'Unknown internal route' }, 404, request, env);
+}
+
+// =========================================================
+// WORKER EXPORT (FETCH + SCHEDULED CRON)
+// =========================================================
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+
+    // 1. Meta WhatsApp Webhook Endpoint
+    if (url.pathname === '/webhook/whatsapp') {
+      if (request.method === 'GET') {
+        const mode = url.searchParams.get('hub.mode');
+        const token = url.searchParams.get('hub.verify_token');
+        const challenge = url.searchParams.get('hub.challenge') || '';
+        if (mode === 'subscribe' && token && token === env.WA_VERIFY_TOKEN) {
+          return new Response(challenge, { status: 200, headers: { 'Content-Type': 'text/plain' } });
+        }
+        return new Response('Forbidden', { status: 403 });
+      }
+
+      if (request.method === 'POST') {
+        const rawBody = await request.text();
+        if (env.WA_APP_SECRET) {
+          const sigHeader = request.headers.get('X-Hub-Signature-256') || '';
+          const expected = 'sha256=' + await hmacSha256Hex(env.WA_APP_SECRET, rawBody);
+          if (!timingSafeEqualStr(sigHeader.toLowerCase(), expected.toLowerCase())) {
+            return new Response('Invalid signature', { status: 401 });
+          }
+        }
+        ctx.waitUntil(processWebhookPayload(env, rawBody));
+        return new Response('EVENT_RECEIVED', { status: 200 });
+      }
+
+      return new Response('Method Not Allowed', { status: 405 });
+    }
+
+    // 2. REST API Routes
+    if (url.pathname.startsWith('/api/')) {
+      return handleApi(request, env, ctx);
+    }
+
+    // 3. Single-Origin Reverse Proxy (AI Studio Primary <-> GitHub Pages Failover)
+    return handleProxyRequest(request, env);
+  },
+
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil((async () => {
+      await drainDispatchQueue(env, MAX_CRON_DISPATCH_BATCH);
+      await drainSyncOutbox(env, MAX_CRON_SYNC_BATCH);
+      // Prune processed_wamids older than 7 days
+      await env.DB.prepare('DELETE FROM processed_wamids WHERE received_at < ?').bind(nowSec() - 7 * 86400).run();
+    })());
+  }
+};

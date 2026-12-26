@@ -1,0 +1,43 @@
+:root {
+  --wa-bg: #efeae2;
+  --wa-out: #d9fdd3;
+  --wa-in: #ffffff;
+}
+.dark {
+  --wa-bg: #0b141a;
+  --wa-out: #005c4b;
+  --wa-in: #202c33;
+}
+
+body {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.wa-preview-bg {
+  background-color: var(--wa-bg);
+  background-image: radial-gradient(rgba(16, 185, 129, 0.08) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.wa-bubble-bot {
+  background-color: var(--wa-in);
+}
+
+.wa-bubble-parent {
+  background-color: var(--wa-out);
+}
+
+@keyframes modalIn {
+  from { opacity: 0; transform: translateY(8px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+.animate-modal {
+  animation: modalIn 160ms ease-out forwards;
+}
+
+/* Custom thin scrollbars */
+::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.35); border-radius: 9999px; }
+::-webkit-scrollbar-track { background: transparent; }

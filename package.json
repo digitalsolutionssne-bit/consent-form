@@ -1,0 +1,33 @@
+{
+  "name": "school-consent-form",
+  "version": "1.0.0",
+  "description": "Zero-cost single-number school WhatsApp consent form platform with one-question-at-a-time caregiver flows, real-time dashboard, Cloudflare Worker + D1 hot path, GAS/Sheets/Drive async mirror, and AI Studio / GitHub Pages transparent failover.",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build:css": "npx tailwindcss -i ./frontend/css/tailwind-input.css -o ./frontend/css/tailwind.css --minify",
+    "build": "npm run build:css",
+    "lint": "node --check server.js && node --check backend/Code.js && node --check backend/config.js && node --check worker/src/index.js && for f in frontend/js/*.js; do node --check \"$f\" || exit 1; done"
+  },
+  "keywords": [
+    "whatsapp",
+    "consent-form",
+    "school",
+    "cloudflare-workers",
+    "google-apps-script"
+  ],
+  "author": "digitalsolutionssne",
+  "license": "ISC",
+  "dependencies": {
+    "body-parser": "^2.3.0",
+    "compression": "^1.8.2",
+    "cors": "^2.8.6",
+    "express": "^5.2.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.19"
+  }
+}

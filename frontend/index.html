@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>School Consent Hub — WhatsApp Consent Forms</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/tailwind.css" />
+  <link rel="stylesheet" href="./css/style.css" />
+  <script>
+    // Apply saved dark/light theme before paint
+    (function () {
+      try {
+        var saved = localStorage.getItem('cf_theme');
+        if (saved === 'dark' || (!saved && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="min-h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
+  <!-- Persistent Top Navigation Header -->
+  <header id="app-header" class="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-3 sm:px-6 h-14 flex items-center justify-between gap-2">
+      <a href="#/dashboard" class="flex items-center gap-2.5 min-w-0">
+        <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center shadow-sm shrink-0">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 4.97-4.03 9-9 9a9.86 9.86 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.97 4.03-9 9-9s9 4.03 9 9z"/>
+          </svg>
+        </div>
+        <div class="min-w-0">
+          <div class="flex items-center gap-1.5">
+            <span id="nav-school-name" class="font-extrabold text-sm sm:text-base tracking-tight truncate">ConsentHub</span>
+            <span id="nav-env-badge" class="hidden text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200">Dev</span>
+          </div>
+          <p class="hidden sm:block text-[11px] text-slate-500 dark:text-slate-400 leading-none">WhatsApp School Consent Platform</p>
+        </div>
+      </a>
+
+      <!-- Desktop Navigation Links -->
+      <nav id="desktop-nav" class="hidden md:flex items-center gap-1 text-xs font-semibold">
+        <a href="#/dashboard" data-nav="dashboard" class="nav-link px-3 py-1.5 rounded-lg transition-colors">Dashboard</a>
+        <a href="#/forms/new" data-nav="forms-new" class="nav-link px-3 py-1.5 rounded-lg transition-colors">Create Form</a>
+        <a href="#/directory" data-nav="directory" class="nav-link px-3 py-1.5 rounded-lg transition-colors">Directory</a>
+        <a href="#/settings" data-nav="settings" class="nav-link px-3 py-1.5 rounded-lg transition-colors">Settings</a>
+      </nav>
+
+      <!-- Right Controls: Live Pill, Refresh, Theme, User -->
+      <div class="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <span id="live-presence-pill" class="hidden items-center gap-1.5 px-2 py-1 rounded-full text-[11px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
+          <span id="live-presence-text">1 Live</span>
+        </span>
+
+        <button id="btn-global-refresh" type="button" title="Refresh data" class="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
+          </svg>
+        </button>
+
+        <button id="btn-theme-toggle" type="button" title="Toggle dark/light theme" class="p-2 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors">
+          <svg class="w-4 h-4 dark:hidden" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"/>
+          </svg>
+          <svg class="w-4 h-4 hidden dark:block" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"/>
+          </svg>
+        </button>
+
+        <div id="nav-user-area" class="hidden items-center gap-1.5">
+          <span id="nav-user-badge" class="hidden sm:inline-flex items-center px-2 py-1 rounded-lg text-xs font-semibold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 max-w-[140px] truncate"></span>
+          <button id="btn-logout" type="button" class="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors">Sign Out</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main id="app-container" class="max-w-7xl mx-auto px-3 sm:px-6 pt-5 pb-24 md:pb-10 min-h-[calc(100vh-3.5rem)]">
+    <div class="flex items-center justify-center py-24 text-slate-400 text-sm font-medium">
+      Loading ConsentHub...
+    </div>
+  </main>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav id="mobile-nav" class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-2 py-1.5 grid grid-cols-4 gap-1 text-[11px] font-semibold">
+    <a href="#/dashboard" data-nav="dashboard" class="mobile-nav-link flex flex-col items-center py-1 rounded-lg">
+      <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13.125C3 12.504 3.504 12 4.125 12h2.25c.621 0 1.125.504 1.125 1.125v6.75C7.5 20.496 6.996 21 6.375 21h-2.25A1.125 1.125 0 013 19.875v-6.75zM9.75 8.625c0-.621.504-1.125 1.125-1.125h2.25c.621 0 1.125.504 1.125 1.125v11.25c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V8.625zM16.5 4.125c0-.621.504-1.125 1.125-1.125h2.25C20.496 3 21 3.504 21 4.125v15.75c0 .621-.504 1.125-1.125 1.125h-2.25a1.125 1.125 0 01-1.125-1.125V4.125z"/></svg>
+      <span>Dashboard</span>
+    </a>
+    <a href="#/forms/new" data-nav="forms-new" class="mobile-nav-link flex flex-col items-center py-1 rounded-lg">
+      <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
+      <span>New Form</span>
+    </a>
+    <a href="#/directory" data-nav="directory" class="mobile-nav-link flex flex-col items-center py-1 rounded-lg">
+      <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z"/></svg>
+      <span>Directory</span>
+    </a>
+    <a href="#/settings" data-nav="settings" class="mobile-nav-link flex flex-col items-center py-1 rounded-lg">
+      <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.324.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 011.37.49l1.296 2.247a1.125 1.125 0 01-.26 1.431l-1.003.827c-.293.24-.438.613-.431.992a6.759 6.759 0 010 .255c-.007.378.138.75.43.99l1.005.828c.424.35.534.954.26 1.43l-1.298 2.247a1.125 1.125 0 01-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.57 6.57 0 01-.22.128c-.331.183-.581.495-.644.869l-.213 1.28c-.09.543-.56.941-1.11.941h-2.594c-.55 0-1.02-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 01-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 01-1.369-.49l-1.297-2.247a1.125 1.125 0 01.26-1.431l1.004-.827c.292-.24.437-.613.43-.992a6.932 6.932 0 010-.255c.007-.378-.138-.75-.43-.99l-1.004-.828a1.125 1.125 0 01-.26-1.43l1.297-2.247a1.125 1.125 0 011.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.087.22-.128.332-.183.582-.495.644-.869l.214-1.281z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+      <span>Settings</span>
+    </a>
+  </nav>
+
+  <!-- Modal & Toast Roots (Styled In-App Modals Only — Zero Native Browser Popups) -->
+  <div id="modal-root" class="relative z-50"></div>
+  <div id="toast-root" class="fixed top-16 right-3 sm:right-5 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"></div>
+
+  <script src="./backend/config.js"></script>
+  <script>
+    // Early Primary (AI Studio) -> Secondary (GitHub Pages) Failover Watchdog
+    // Runs before ES modules load so script/boot failures or hangs auto-redirect cleanly.
+    (function () {
+      var host = (window.location.hostname || '').toLowerCase();
+      var isSecondary = !host || host.endsWith('.github.io') || host.endsWith('.workers.dev') || window.location.protocol === 'file:';
+      if (isSecondary) return;
+
+      var cfg = window.CONSENT_CONFIG || {};
+      var secondaryBase = cfg.SECONDARY_URL || '';
+      if (!secondaryBase) return;
+
+      var booted = false;
+      var redirected = false;
+      window.__cfMarkBooted = function () { booted = true; };
+
+      function goSecondary() {
+        if (booted || redirected) return;
+        try {
+          var lastTs = Number(sessionStorage.getItem('cf_failover_ts') || '0');
+          if (Date.now() - lastTs < 30000) return;
+          sessionStorage.setItem('cf_failover_ts', String(Date.now()));
+        } catch (e) {}
+        redirected = true;
+        try {
+          var u = new URL(secondaryBase);
+          u.hash = window.location.hash || '#/dashboard';
+          window.location.replace(u.toString());
+        } catch (e) {
+          window.location.replace(secondaryBase);
+        }
+      }
+
+      window.addEventListener('error', function (ev) {
+        if (!booted && ev && ev.target && (ev.target.tagName === 'SCRIPT' || ev.target.tagName === 'LINK')) {
+          goSecondary();
+        }
+      }, true);
+
+      setTimeout(function () {
+        var container = document.getElementById('app-container');
+        if (!booted && (!container || !container.innerHTML.trim() || container.innerHTML.indexOf('Loading ConsentHub') !== -1)) {
+          goSecondary();
+        }
+      }, 12000);
+    })();
+  </script>
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>
