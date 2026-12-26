@@ -359,8 +359,8 @@ app.use(express.static(path.join(__dirname, 'frontend'), {
   }
 }));
 
-// SPA fallback
-app.get('*', (_req, res) => {
+// SPA fallback (Express 5 / path-to-regexp v8 syntax)
+app.get('/{*splat}', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(__dirname, 'frontend', 'index.html'));
 });
