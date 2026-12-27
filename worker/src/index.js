@@ -451,6 +451,7 @@ async function sendWhatsAppMessage(env, payload) {
     return { ok: true, wamid: String(parsed.messages[0].id) };
   }
   const errObj = parsed?.error || {};
+  console.error('[WA send failed]', res.status, errObj.code || '', errObj.message || text.slice(0, 200));
   return {
     ok: false,
     errorCode: String(errObj.code || res.status),
@@ -2217,6 +2218,23 @@ async function handleApi(request, env, ctx) {
     return jsonResp(res, res.ok ? 200 : 502, request, env);
   }
 
+  if (path === '/api/admin/subscribe-waba' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    if (!env.WA_ACCESS_TOKEN) return jsonResp({ ok: false, error: 'WA_ACCESS_TOKEN not configured' }, 400, request, env);
+    const body = await request.json().catch(() => ({}));
+    const wabaId = String(body.wabaId || '').replace(/\D/g, '');
+    if (!wabaId) return jsonResp({ ok: false, error: 'wabaId required' }, 400, request, env);
+    const base = `https://graph.facebook.com/v21.0/${wabaId}/subscribed_apps`;
+    const headers = { Authorization: `Bearer ${env.WA_ACCESS_TOKEN}` };
+    const beforeRes = await fetch(base, { method: 'GET', headers });
+    const beforeJson = await beforeRes.json().catch(() => ({}));
+    const subRes = await fetch(base, { method: 'POST', headers });
+    const subJson = await subRes.json().catch(() => ({}));
+    const afterRes = await fetch(base, { method: 'GET', headers });
+    const afterJson = await afterRes.json().catch(() => ({}));
+    return jsonResp({ ok: subRes.ok, status: subRes.status, before: beforeJson, subscribe: subJson, after: afterJson }, subRes.ok ? 200 : 502, request, env);
+  }
+
   return jsonResp({ ok: false, error: `Route not found: ${method} ${path}` }, 404, request, env);
 }
 
@@ -2375,9 +2393,11 @@ export default {
           const sigHeader = request.headers.get('X-Hub-Signature-256') || '';
           const expected = 'sha256=' + await hmacSha256Hex(env.WA_APP_SECRET, rawBody);
           if (!timingSafeEqualStr(sigHeader.toLowerCase(), expected.toLowerCase())) {
+            console.error('[WA webhook] Invalid X-Hub-Signature-256');
             return new Response('Invalid signature', { status: 401 });
           }
         }
+        console.log('[WA webhook] Accepted POST len=' + rawBody.length);
         ctx.waitUntil(processWebhookPayload(env, rawBody));
         return new Response('EVENT_RECEIVED', { status: 200 });
       }
