@@ -673,10 +673,10 @@ function evaluateConsentAndAlerts(questions, answers) {
 }
 
 async function sendReferenceDocIfPresent(env, toPhone, form) {
-  if (!form.wa_media_id) return;
+  if (!form.wa_media_id) return { skipped: true };
   const to = toPhone.replace(/^\+/, '');
   const isImage = (form.drive_file_mime || '').startsWith('image/');
-  await sendWhatsAppMessage(env, isImage
+  return sendWhatsAppMessage(env, isImage
     ? { to, type: 'image', image: { id: form.wa_media_id, caption: `Reference: ${form.title}` } }
     : { to, type: 'document', document: { id: form.wa_media_id, filename: form.drive_file_name || 'Reference.pdf', caption: `Reference document for ${form.title}` } }
   );
@@ -722,8 +722,9 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
     `UPDATE sessions SET status = 'in_progress', window_expires_at = ?, updated_at = ? WHERE id = ?`
   ).bind(ts + 86400, ts, sessionId).run();
 
+  let docRes = null;
   if (sendDocFirst && session.wa_media_id) {
-    await sendReferenceDocIfPresent(env, caregiverPhone, session);
+    docRes = await sendReferenceDocIfPresent(env, caregiverPhone, session);
   }
 
   const questions = safeJsonParse(session.questions_json, []);
@@ -731,18 +732,19 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
   const applicable = getApplicableQuestions(questions, answers);
 
   if (applicable.length === 0) {
-    await sendWhatsAppMessage(env, {
+    const emptyRes = await sendWhatsAppMessage(env, {
       to: caregiverPhone.replace(/^\+/, ''),
       type: 'text',
       text: { body: `This form (${session.title}) currently has no questions configured.` }
     });
-    return;
+    return { docRes, qRes: emptyRes };
   }
 
   const qIdx = Math.min(session.current_q_idx || 0, applicable.length - 1);
   const payload = buildQuestionWhatsAppPayload(caregiverPhone, session, session.student_name, session, qIdx, applicable);
-  await sendWhatsAppMessage(env, payload);
+  const qRes = await sendWhatsAppMessage(env, payload);
   await syncSessionToOutbox(env, sessionId);
+  return { docRes, qRes };
 }
 
 async function promptNextQueuedFormIfAny(env, caregiverPhone) {
@@ -817,6 +819,7 @@ async function processWebhookPayload(env, rawBody) {
 
         const job = await env.DB.prepare('SELECT id, session_id FROM dispatch_queue WHERE wamid = ?').bind(wamid).first();
         const errInfo = (st.errors && st.errors[0]) ? st.errors[0] : null;
+        console.log('[WA status]', status, st.recipient_id || '', wamid, errInfo ? JSON.stringify(errInfo) : '');
         if (job) {
           if (status === 'failed') {
             await env.DB.prepare(
@@ -2233,6 +2236,16 @@ async function handleApi(request, env, ctx) {
     const afterRes = await fetch(base, { method: 'GET', headers });
     const afterJson = await afterRes.json().catch(() => ({}));
     return jsonResp({ ok: subRes.ok, status: subRes.status, before: beforeJson, subscribe: subJson, after: afterJson }, subRes.ok ? 200 : 502, request, env);
+  }
+
+  if (path === '/api/admin/trigger-session' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    const body = await request.json().catch(() => ({}));
+    const sessionId = String(body.sessionId || '');
+    const sess = await env.DB.prepare('SELECT id, caregiver_phone FROM sessions WHERE id = ?').bind(sessionId).first();
+    if (!sess) return jsonResp({ ok: false, error: 'Session not found' }, 404, request, env);
+    const out = await startOrResumeSession(env, sess.id, sess.caregiver_phone, body.sendDoc !== false);
+    return jsonResp({ ok: true, sessionId: sess.id, result: out }, 200, request, env);
   }
 
   return jsonResp({ ok: false, error: `Route not found: ${method} ${path}` }, 404, request, env);
