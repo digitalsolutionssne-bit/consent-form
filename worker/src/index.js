@@ -1424,9 +1424,11 @@ async function handleProxyRequest(request, env) {
         method: request.method,
         headers: request.headers,
         body: ['GET', 'HEAD'].includes(request.method) ? undefined : request.body,
-        redirect: 'manual'
+        redirect: 'manual',
+        cf: { cacheTtlByStatus: { '200-299': 30, '400-499': 0, '500-599': 0 } }
       });
-      if (upstream.status < 500 && upstream.status !== 429) {
+      const isStaticAsset = url.pathname === '/' || url.pathname.startsWith('/js/') || url.pathname.startsWith('/css/') || url.pathname === '/backend/config.js';
+      if (upstream.status < 500 && upstream.status !== 429 && !(isStaticAsset && upstream.status === 404)) {
         const headers = new Headers(upstream.headers);
         headers.set('X-Consent-Backend', 'ai-studio');
         headers.set('X-Consent-Env', env.APP_ENV || 'Dev');

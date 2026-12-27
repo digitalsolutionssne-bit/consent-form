@@ -11,14 +11,14 @@
 - **Dev Environment (`digitalsolutionssne@gmail.com` / `digitalsolutionssne-bit`):**
   - GitHub Repo: `https://github.com/digitalsolutionssne-bit/consent-form-dev` (`dev` remote)
   - GitHub Pages (Failover): `https://digitalsolutionssne-bit.github.io/consent-form-dev/`
-  - Google AI Studio (Primary): `https://consent-form-dev.ai.studio/` (App UUID: `dd615ef1-bef0-4b23-9467-6ac2977eb0d1`)
+  - Google AI Studio (Primary): `https://consent-form-dev.ai.studio/` (App UUID: `6f10d7b7-2a2c-48ec-935b-5bc0d69b19de`)
   - Cloudflare Worker (Stable Single-Origin Reverse Proxy + Webhook + FSM): `https://consent-form-dev.digitalsolutionssne.workers.dev`
   - Cloudflare D1 Database: `consent-form-dev-db` (`9fe95ef8-892d-4f25-8c2a-251012a03217`)
   - Drive Root Folder (`ConsentForm_Dev`): `1a7JojleKBSkOo0bwXmpTp5gOWxex5sEp`
   - Apps Script ID: `1EdRo0v1wRbKgTE7IIsiHkZLQDgf7fribO01DsH_ByPDurdZGq9cGgV1U`
   - Apps Script Deployment ID: `AKfycbwdkgLnUfldUX0MG7Ig089-4myFQdTxibVFMhQ2uJsM0yFo_qDxi_6AqsqRQXOim4or`
   - Apps Script Web App URL: `https://script.google.com/macros/s/AKfycbwdkgLnUfldUX0MG7Ig089-4myFQdTxibVFMhQ2uJsM0yFo_qDxi_6AqsqRQXOim4or/exec`
-  - Meta Developer App (`ConsentForm Dev`): App ID `2249085359295126` (Webhook `https://consent-form-dev.digitalsolutionssne.workers.dev/webhook/whatsapp` verified & subscribed to `messages`)
+  - Meta Developer App (`ConsentForm Dev`): App ID `2249085359295126`, Business Portfolio `Digital Solutions SNE` (`1710219857442104`), WABA `1768367641285912`, Sandbox Test Number `+15556605529` (`Phone Number ID: 1445449351994477`), Webhook `https://consent-form-dev.digitalsolutionssne.workers.dev/webhook/whatsapp` verified & subscribed to `messages`
   - `backend/config.js` must have `APP_ENV = "Dev"` and `worker/wrangler.toml` must target `consent-form-dev` in the Dev repo.
 - **Prod Environment (`digitalsolutionssne@gmail.com` / `digitalsolutionssne-bit`):**
   - GitHub Repo: `https://github.com/digitalsolutionssne-bit/consent-form` (`prod` remote)
