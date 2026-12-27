@@ -235,7 +235,7 @@ async function getAllSettings(env) {
   const map = {};
   for (const r of results || []) map[r.key] = r.value;
   return {
-    school_name: map.school_name || 'School Consent Portal',
+    school_name: map.school_name || 'Consent Form Platform',
     default_country_code: map.default_country_code || '65',
     wa_display_phone: map.wa_display_phone || '',
     wa_template_invite_doc: map.wa_template_invite_doc || 'consent_invite_doc',
@@ -262,7 +262,7 @@ async function ensureBootstrapAdmin(env) {
      VALUES (?, ?, ?, 'admin', 'Administration', '[]', ?, 1, ?, ?)`
   ).bind(genId('usr'), adminEmail, 'School Admin', pwHash, ts, ts).run();
 
-  await setSetting(env, 'school_name', env.SCHOOL_NAME || 'Digital Solutions School');
+  await setSetting(env, 'school_name', env.SCHOOL_NAME || 'Consent Form Platform');
 }
 
 async function getAuthUser(request, env) {
@@ -1611,25 +1611,70 @@ async function handleApi(request, env, ctx) {
 
     const defaultCC = await getSetting(env, 'default_country_code', '65');
     const caregiverInputs = Array.isArray(body.caregivers) ? body.caregivers : [];
+    const isEdit = Boolean(body.id);
+
+    // Track previously linked caregivers so edits cleanly reflect removals & phone changes
+    const prevLinks = isEdit
+      ? (await env.DB.prepare('SELECT caregiver_id FROM student_caregivers WHERE student_id = ?').bind(studentId).all()).results || []
+      : [];
+
+    if (isEdit) {
+      await env.DB.prepare('DELETE FROM student_caregivers WHERE student_id = ?').bind(studentId).run();
+    }
+
+    const linkedCgIds = new Set();
     for (let i = 0; i < caregiverInputs.length; i++) {
       const c = caregiverInputs[i];
       const phone = normalizePhoneE164(c.phone_e164 || c.phone, defaultCC);
       if (!phone) continue;
-      let cg = await env.DB.prepare('SELECT id FROM caregivers WHERE phone_e164 = ?').bind(phone).first();
-      const cgId = cg ? cg.id : genId('cg');
-      if (!cg) {
-        await env.DB.prepare(
-          `INSERT INTO caregivers (id, full_name, phone_e164, email, preferred_lang, opt_in_status, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, 'opted_in', ?, ?)`
-        ).bind(cgId, String(c.full_name || 'Parent/Guardian').trim(), phone, String(c.email || ''), String(c.preferred_lang || 'en'), ts, ts).run();
-      } else if (c.full_name) {
-        await env.DB.prepare(`UPDATE caregivers SET full_name = ?, updated_at = ? WHERE id = ?`)
-          .bind(String(c.full_name).trim(), ts, cgId).run();
+      const cgName = String(c.full_name || 'Parent/Guardian').trim();
+      const cgRel = String(c.relationship || (i === 0 ? 'Primary' : 'Caregiver')).trim();
+      const cgLang = String(c.preferred_lang || 'en').trim();
+
+      // Check if an existing caregiver record matches this phone already
+      let cgByPhone = await env.DB.prepare('SELECT id FROM caregivers WHERE phone_e164 = ?').bind(phone).first();
+      let cgId = '';
+
+      if (c.caregiver_id && !cgByPhone) {
+        // User edited the phone number of an existing caregiver
+        const existingCg = await env.DB.prepare('SELECT id FROM caregivers WHERE id = ?').bind(c.caregiver_id).first();
+        if (existingCg) {
+          const otherStudentCount = await env.DB.prepare(
+            'SELECT COUNT(*) AS cnt FROM student_caregivers WHERE caregiver_id = ? AND student_id != ?'
+          ).bind(existingCg.id, studentId).first();
+          // Update phone in place if not shared by other students (or if explicitly editing this caregiver)
+          if (!otherStudentCount || Number(otherStudentCount.cnt) === 0 || c.update_shared_caregiver) {
+            await env.DB.prepare(
+              'UPDATE caregivers SET full_name = ?, phone_e164 = ?, preferred_lang = ?, updated_at = ? WHERE id = ?'
+            ).bind(cgName, phone, cgLang, ts, existingCg.id).run();
+            cgId = existingCg.id;
+          }
+        }
       }
+
+      if (!cgId) {
+        if (cgByPhone) {
+          cgId = cgByPhone.id;
+          if (cgName) {
+            await env.DB.prepare('UPDATE caregivers SET full_name = ?, updated_at = ? WHERE id = ?')
+              .bind(cgName, ts, cgId).run();
+          }
+        } else {
+          cgId = genId('cg');
+          await env.DB.prepare(
+            `INSERT INTO caregivers (id, full_name, phone_e164, email, preferred_lang, opt_in_status, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'opted_in', ?, ?)`
+          ).bind(cgId, cgName, phone, String(c.email || ''), cgLang, ts, ts).run();
+        }
+      }
+
+      if (linkedCgIds.has(cgId)) continue;
+      linkedCgIds.add(cgId);
+
       await env.DB.prepare(
         `INSERT OR REPLACE INTO student_caregivers (student_id, caregiver_id, relationship, is_primary)
          VALUES (?, ?, ?, ?)`
-      ).bind(studentId, cgId, String(c.relationship || 'Parent/Guardian'), i === 0 ? 1 : 0).run();
+      ).bind(studentId, cgId, cgRel, i === 0 ? 1 : 0).run();
 
       await enqueueOutbox(env, 'Directory', 'upsert', `${studentId}_${cgId}`, {
         student_id: studentId,
@@ -1638,15 +1683,25 @@ async function handleApi(request, env, ctx) {
         class_name: className,
         grade: String(body.grade || ''),
         caregiver_id: cgId,
-        caregiver_name: String(c.full_name || 'Parent/Guardian').trim(),
+        caregiver_name: cgName,
         phone_e164: phone,
-        relationship: String(c.relationship || 'Parent/Guardian'),
-        preferred_lang: String(c.preferred_lang || 'en'),
+        relationship: cgRel,
+        preferred_lang: cgLang,
         opt_in_status: 'opted_in',
         updated_utc: new Date().toISOString()
       });
     }
-    return jsonResp({ ok: true, id: studentId }, 200, request, env);
+
+    // Clean up orphaned caregivers that are no longer linked to any student and have no session audit rows
+    for (const pl of prevLinks) {
+      if (linkedCgIds.has(pl.caregiver_id)) continue;
+      const stillLinked = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM student_caregivers WHERE caregiver_id = ?').bind(pl.caregiver_id).first();
+      const hasSessions = await env.DB.prepare('SELECT COUNT(*) AS cnt FROM sessions WHERE caregiver_id = ?').bind(pl.caregiver_id).first();
+      if (Number(stillLinked?.cnt || 0) === 0 && Number(hasSessions?.cnt || 0) === 0) {
+        await env.DB.prepare('DELETE FROM caregivers WHERE id = ?').bind(pl.caregiver_id).run();
+      }
+    }
+    return jsonResp({ ok: true, id: studentId, caregiverCount: linkedCgIds.size }, 200, request, env);
   }
 
   if (path.startsWith('/api/directory/students/') && method === 'DELETE') {

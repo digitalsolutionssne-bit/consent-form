@@ -29,10 +29,6 @@ async function bootstrap() {
   if (me.ok && me.user) {
     AppState.user = me.user;
     AppState.settings = me.settings || {};
-    const schoolNameEl = document.getElementById('nav-school-name');
-    if (schoolNameEl && AppState.settings.school_name) {
-      schoolNameEl.textContent = AppState.settings.school_name;
-    }
   }
 
   // Wire global header buttons

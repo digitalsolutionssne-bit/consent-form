@@ -5,7 +5,7 @@ workers_dev = true
 
 [vars]
 APP_ENV = "Dev"
-SCHOOL_NAME = "Digital Solutions School (Dev)"
+SCHOOL_NAME = "Consent Form Platform"
 BOOTSTRAP_ADMIN_EMAIL = "digitalsolutionssne@gmail.com"
 PRIMARY_ORIGIN = "https://consent-form-dev.ai.studio"
 SECONDARY_ORIGIN = "https://digitalsolutionssne-bit.github.io/consent-form-dev"

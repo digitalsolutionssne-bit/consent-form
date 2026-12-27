@@ -1,4 +1,4 @@
-// Streamlined School Directory (People & Groups)
+// Streamlined School Directory (People & Groups) — Full Edit & Unlimited Caregivers per Student
 
 import { apiRequest } from './api.js';
 import { AppState } from './state.js';
@@ -86,6 +86,143 @@ export async function renderDirectoryView(container) {
     </div>
   `).join('');
 
+  function openStudentModal(existingStudent = null) {
+    const isEdit = Boolean(existingStudent);
+    const initialCaregivers = isEdit
+      ? AppState.directory.links
+          .filter((l) => l.student_id === existingStudent.id)
+          .sort((a, b) => Number(b.is_primary || 0) - Number(a.is_primary || 0))
+          .map((l) => {
+            const c = cgById[l.caregiver_id];
+            return c ? { caregiver_id: c.id, full_name: c.full_name || '', phone: c.phone_e164 || '', relationship: l.relationship || '' } : null;
+          })
+          .filter(Boolean)
+      : [{ caregiver_id: '', full_name: '', phone: '', relationship: 'Parent' }];
+
+    if (initialCaregivers.length === 0) {
+      initialCaregivers.push({ caregiver_id: '', full_name: '', phone: '', relationship: 'Parent' });
+    }
+
+    const cgList = initialCaregivers.map((c) => ({ ...c }));
+
+    openCustomModal({
+      id: 'studentEditModal',
+      title: isEdit ? 'Edit Student & Caregivers' : 'Add Student',
+      maxWidth: 'max-w-lg',
+      bodyHtml: `
+        <div class="space-y-3.5 text-xs">
+          <div class="grid grid-cols-2 gap-2">
+            <input id="stu-name" type="text" value="${escapeHtml(existingStudent?.full_name || '')}" placeholder="Student name *"
+              class="col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold" />
+            <input id="stu-class" type="text" value="${escapeHtml(existingStudent?.class_name || '')}" placeholder="Class (e.g. 4B) *"
+              class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
+            <input id="stu-grade" type="text" value="${escapeHtml(existingStudent?.grade || '')}" placeholder="Level (e.g. P4)"
+              class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
+          </div>
+
+          <div class="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+            <div class="flex items-center justify-between">
+              <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Caregivers (WhatsApp)</span>
+              <button type="button" id="btn-add-cg-row"
+                class="px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 font-bold inline-flex items-center gap-1">
+                ${icon('plus', 'w-3.5 h-3.5')} Caregiver
+              </button>
+            </div>
+            <div id="cg-rows-wrap" class="space-y-2"></div>
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold">Cancel</button>
+        <button type="button" id="save-stu-btn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          ${icon('save', 'w-3.5 h-3.5')} ${isEdit ? 'Update' : 'Save'}
+        </button>
+      `,
+      onMount: (overlay, close) => {
+        const wrap = overlay.querySelector('#cg-rows-wrap');
+
+        function renderCgRows() {
+          wrap.innerHTML = cgList.map((c, idx) => `
+            <div class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5" data-cg-row="${idx}">
+              <input type="text" data-cg-name="${idx}" value="${escapeHtml(c.full_name)}" placeholder="Name (e.g. Mrs. Tan)"
+                class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              <input type="tel" data-cg-phone="${idx}" value="${escapeHtml(c.phone)}" placeholder="+65 9123 4567"
+                class="sm:w-36 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+              <div class="flex items-center gap-1.5">
+                <input type="text" data-cg-rel="${idx}" value="${escapeHtml(c.relationship)}" placeholder="Role"
+                  class="flex-1 sm:w-24 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                <button type="button" data-cg-del="${idx}" title="Remove caregiver" aria-label="Remove caregiver"
+                  class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 shrink-0">
+                  ${icon('trash', 'w-3.5 h-3.5')}
+                </button>
+              </div>
+            </div>
+          `).join('');
+
+          wrap.querySelectorAll('[data-cg-name]').forEach((el) => el.addEventListener('input', (e) => {
+            cgList[Number(el.getAttribute('data-cg-name'))].full_name = e.target.value;
+          }));
+          wrap.querySelectorAll('[data-cg-phone]').forEach((el) => el.addEventListener('input', (e) => {
+            cgList[Number(el.getAttribute('data-cg-phone'))].phone = e.target.value;
+          }));
+          wrap.querySelectorAll('[data-cg-rel]').forEach((el) => el.addEventListener('input', (e) => {
+            cgList[Number(el.getAttribute('data-cg-rel'))].relationship = e.target.value;
+          }));
+          wrap.querySelectorAll('[data-cg-del]').forEach((el) => el.addEventListener('click', () => {
+            cgList.splice(Number(el.getAttribute('data-cg-del')), 1);
+            renderCgRows();
+          }));
+        }
+
+        renderCgRows();
+
+        overlay.querySelector('#btn-add-cg-row')?.addEventListener('click', () => {
+          cgList.push({ caregiver_id: '', full_name: '', phone: '', relationship: 'Caregiver' });
+          renderCgRows();
+        });
+
+        overlay.querySelector('#save-stu-btn')?.addEventListener('click', async () => {
+          const fullName = overlay.querySelector('#stu-name').value.trim();
+          const className = overlay.querySelector('#stu-class').value.trim();
+          if (!fullName || !className) {
+            showToast('Student name and class are required.', 'warning');
+            return;
+          }
+          const caregivers = cgList
+            .filter((c) => String(c.phone || '').trim())
+            .map((c) => ({
+              caregiver_id: c.caregiver_id || '',
+              full_name: String(c.full_name || '').trim() || 'Parent',
+              phone: String(c.phone || '').trim(),
+              relationship: String(c.relationship || '').trim() || 'Caregiver'
+            }));
+
+          const btn = overlay.querySelector('#save-stu-btn');
+          btn.disabled = true;
+          const r = await apiRequest('/api/directory/students', {
+            method: 'POST',
+            body: {
+              id: existingStudent?.id || undefined,
+              full_name: fullName,
+              class_name: className,
+              grade: overlay.querySelector('#stu-grade').value.trim(),
+              caregivers
+            }
+          });
+          if (r.ok) {
+            close();
+            LiveSync.emit('directory');
+            showToast(isEdit ? 'Student updated.' : 'Student added.', 'success');
+            renderDirectoryView(container);
+          } else {
+            btn.disabled = false;
+            showToast(r.error || 'Save failed', 'error');
+          }
+        });
+      }
+    });
+  }
+
   let q = '';
   function renderStudents() {
     const tbody = document.getElementById('dir-students-tbody');
@@ -101,8 +238,9 @@ export async function renderDirectoryView(container) {
     tbody.innerHTML = list.map((st) => {
       const cgs = AppState.directory.links
         .filter((l) => l.student_id === st.id)
-        .map((l) => cgById[l.caregiver_id])
-        .filter(Boolean);
+        .sort((a, b) => Number(b.is_primary || 0) - Number(a.is_primary || 0))
+        .map((l) => ({ ...cgById[l.caregiver_id], relationship: l.relationship }))
+        .filter((c) => c && c.id);
       return `
         <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
           <td class="px-3.5 py-2.5 font-bold">${escapeHtml(st.full_name)}</td>
@@ -116,15 +254,28 @@ export async function renderDirectoryView(container) {
               </div>
             `).join('') || '<span class="text-amber-600 text-[11px]">—</span>'}
           </td>
-          <td class="px-3.5 py-2.5 text-right">
-            <button type="button" data-del-stu="${escapeHtml(st.id)}" title="Archive student" aria-label="Archive student"
-              class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50">
-              ${icon('trash', 'w-3.5 h-3.5')}
-            </button>
+          <td class="px-3.5 py-2.5 text-right whitespace-nowrap">
+            <div class="inline-flex items-center gap-1">
+              <button type="button" data-edit-stu="${escapeHtml(st.id)}" title="Edit student & caregivers" aria-label="Edit student"
+                class="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50">
+                ${icon('edit', 'w-3.5 h-3.5')}
+              </button>
+              <button type="button" data-del-stu="${escapeHtml(st.id)}" title="Archive student" aria-label="Archive student"
+                class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50">
+                ${icon('trash', 'w-3.5 h-3.5')}
+              </button>
+            </div>
           </td>
         </tr>
       `;
     }).join('');
+
+    tbody.querySelectorAll('[data-edit-stu]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const stu = AppState.directory.students.find((s) => s.id === btn.getAttribute('data-edit-stu'));
+        if (stu) openStudentModal(stu);
+      });
+    });
 
     tbody.querySelectorAll('[data-del-stu]').forEach((btn) => {
       btn.addEventListener('click', async () => {
@@ -173,56 +324,7 @@ export async function renderDirectoryView(container) {
   renderGroups();
 
   document.getElementById('dir-search')?.addEventListener('input', (e) => { q = e.target.value.trim().toLowerCase(); renderStudents(); });
-
-  document.getElementById('btn-add-student')?.addEventListener('click', () => {
-    openCustomModal({
-      title: 'Add Student',
-      bodyHtml: `
-        <div class="space-y-3 text-xs">
-          <div class="grid grid-cols-2 gap-2">
-            <input id="stu-name" type="text" placeholder="Student name *" class="col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
-            <input id="stu-class" type="text" placeholder="Class (e.g. 4B) *" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
-            <input id="stu-grade" type="text" placeholder="Level (e.g. P4)" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
-          </div>
-          <div class="pt-2 border-t border-slate-200 dark:border-slate-800 space-y-2">
-            <div class="grid grid-cols-2 gap-2">
-              <input id="cg1-name" type="text" placeholder="Parent 1 name" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
-              <input id="cg1-phone" type="tel" placeholder="+65 9123 4567" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono" />
-            </div>
-            <div class="grid grid-cols-2 gap-2">
-              <input id="cg2-name" type="text" placeholder="Parent 2 (optional)" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
-              <input id="cg2-phone" type="tel" placeholder="+65 9876 5432" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono" />
-            </div>
-          </div>
-        </div>
-      `,
-      footerHtml: `
-        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold">Cancel</button>
-        <button type="button" id="save-stu-btn" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Save</button>
-      `,
-      onMount: (overlay, close) => {
-        overlay.querySelector('#save-stu-btn')?.addEventListener('click', async () => {
-          const caregivers = [];
-          const p1 = overlay.querySelector('#cg1-phone').value.trim();
-          if (p1) caregivers.push({ full_name: overlay.querySelector('#cg1-name').value.trim() || 'Parent', phone: p1, relationship: 'Primary' });
-          const p2 = overlay.querySelector('#cg2-phone').value.trim();
-          if (p2) caregivers.push({ full_name: overlay.querySelector('#cg2-name').value.trim() || 'Parent', phone: p2, relationship: 'Secondary' });
-
-          const r = await apiRequest('/api/directory/students', {
-            method: 'POST',
-            body: {
-              full_name: overlay.querySelector('#stu-name').value.trim(),
-              class_name: overlay.querySelector('#stu-class').value.trim(),
-              grade: overlay.querySelector('#stu-grade').value.trim(),
-              caregivers
-            }
-          });
-          if (r.ok) { close(); LiveSync.emit('directory'); showToast('Student added.', 'success'); renderDirectoryView(container); }
-          else showToast(r.error || 'Save failed', 'error');
-        });
-      }
-    });
-  });
+  document.getElementById('btn-add-student')?.addEventListener('click', () => openStudentModal(null));
 
   document.getElementById('btn-import-csv')?.addEventListener('click', () => {
     openCustomModal({
@@ -236,7 +338,7 @@ export async function renderDirectoryView(container) {
         </div>
       `,
       footerHtml: `
-        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold">Cancel</button>
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold">Cancel</button>
         <button type="button" id="run-csv-import" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Import</button>
       `,
       onMount: (overlay, close) => {
@@ -280,7 +382,7 @@ export async function renderDirectoryView(container) {
         </div>
       `,
       footerHtml: `
-        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold">Cancel</button>
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold">Cancel</button>
         <button type="button" id="save-grp-btn" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Save</button>
       `,
       onMount: (overlay, close) => {
