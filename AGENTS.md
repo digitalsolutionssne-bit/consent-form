@@ -18,6 +18,7 @@
   - Apps Script ID: `1EdRo0v1wRbKgTE7IIsiHkZLQDgf7fribO01DsH_ByPDurdZGq9cGgV1U`
   - Apps Script Deployment ID: `AKfycbwdkgLnUfldUX0MG7Ig089-4myFQdTxibVFMhQ2uJsM0yFo_qDxi_6AqsqRQXOim4or`
   - Apps Script Web App URL: `https://script.google.com/macros/s/AKfycbwdkgLnUfldUX0MG7Ig089-4myFQdTxibVFMhQ2uJsM0yFo_qDxi_6AqsqRQXOim4or/exec`
+  - Meta Developer App (`ConsentForm Dev`): App ID `2249085359295126` (Webhook `https://consent-form-dev.digitalsolutionssne.workers.dev/webhook/whatsapp` verified & subscribed to `messages`)
   - `backend/config.js` must have `APP_ENV = "Dev"` and `worker/wrangler.toml` must target `consent-form-dev` in the Dev repo.
 - **Prod Environment (`digitalsolutionssne@gmail.com` / `digitalsolutionssne-bit`):**
   - GitHub Repo: `https://github.com/digitalsolutionssne-bit/consent-form` (`prod` remote)

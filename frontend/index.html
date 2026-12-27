@@ -21,6 +21,11 @@
   </script>
 </head>
 <body class="min-h-full bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 transition-colors">
+  <!-- Narrow Dev Environment Top Banner (Hidden in Prod) -->
+  <div id="dev-env-banner" class="hidden w-full bg-red-600 text-white text-[10px] font-extrabold tracking-widest uppercase text-center py-1 select-none">
+    DEV ENVIRONMENT
+  </div>
+
   <!-- Minimal Top Navigation -->
   <header id="app-header" class="sticky top-0 z-40 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-slate-900/90 backdrop-blur-md">
     <div class="max-w-6xl mx-auto px-3 sm:px-5 h-13 py-2 flex items-center justify-between gap-2">
@@ -32,7 +37,6 @@
         </div>
         <div class="flex items-center gap-1.5 min-w-0">
           <span id="nav-school-name" class="font-extrabold text-sm sm:text-base tracking-tight truncate">ConsentHub</span>
-          <span id="nav-env-badge" class="hidden text-[10px] font-bold uppercase px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200 shrink-0">Dev</span>
         </div>
       </a>
 

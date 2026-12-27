@@ -19,10 +19,9 @@ async function bootstrap() {
   VersionSync.init();
 
   const cfg = getConsentConfig();
-  const envBadge = document.getElementById('nav-env-badge');
-  if (envBadge && cfg.APP_ENV && cfg.APP_ENV !== 'Prod') {
-    envBadge.textContent = cfg.APP_ENV;
-    envBadge.classList.remove('hidden');
+  const devBanner = document.getElementById('dev-env-banner');
+  if (devBanner && cfg.APP_ENV && cfg.APP_ENV !== 'Prod') {
+    devBanner.classList.remove('hidden');
   }
 
   // Check active session

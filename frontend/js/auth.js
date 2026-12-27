@@ -26,12 +26,9 @@ export async function renderLoginView(container, onSuccess) {
   container.innerHTML = `
     <div class="max-w-sm mx-auto pt-10 sm:pt-16">
       <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
-        <div class="px-6 py-5 bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">${icon('shield', 'w-5 h-5')}</div>
-            <h1 class="text-lg font-extrabold tracking-tight truncate">${escapeHtml(schoolName)}</h1>
-          </div>
-          <span class="text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-white/15 shrink-0">${escapeHtml(cfg.APP_ENV || 'Dev')}</span>
+        <div class="px-6 py-5 bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">${icon('shield', 'w-5 h-5')}</div>
+          <h1 class="text-lg font-extrabold tracking-tight truncate">${escapeHtml(schoolName)}</h1>
         </div>
 
         <div class="p-6 space-y-4">
