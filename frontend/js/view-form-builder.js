@@ -2,7 +2,7 @@
 
 import { apiRequest } from './api.js';
 import { AppState } from './state.js';
-import { customAlert, escapeHtml, icon, showToast } from './ui.js';
+import { customAlert, customConfirm, escapeHtml, icon, showToast } from './ui.js';
 import { openSendFormModal } from './view-dashboard.js';
 import { LiveSync } from './live-sync.js';
 
@@ -144,9 +144,13 @@ export function renderFormBuilder(container) {
       const showOpts = ['consent', 'buttons', 'list'].includes(q.type);
       const hasBranch = Boolean(q.showIf?.questionId) || q.showBranch;
       return `
-        <div class="p-3 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2" data-q-idx="${idx}">
+        <div class="p-3 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2 transition-all" data-q-card="${idx}" data-q-idx="${idx}">
           <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-2 flex-1 min-w-0">
+            <div class="flex items-center gap-1.5 flex-1 min-w-0">
+              <button type="button" draggable="true" data-drag-handle="${idx}" title="Drag to reorder" aria-label="Drag to reorder question ${idx + 1}"
+                class="p-1 -ml-1 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-grab active:cursor-grabbing touch-none shrink-0">
+                ${icon('grip', 'w-4 h-4')}
+              </button>
               <span class="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-extrabold flex items-center justify-center shrink-0">${idx + 1}</span>
               <input type="text" data-q-label="${idx}" value="${escapeHtml(q.shortLabel)}" placeholder="Short label" aria-label="Question label"
                 class="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-bold" />
@@ -198,6 +202,158 @@ export function renderFormBuilder(container) {
       `;
     }).join('');
 
+    // Reorder logic with automatic invalid-branch detection & user confirmation modal
+    async function attemptReorder(fromIdx, toIdx) {
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= draft.questions.length || toIdx >= draft.questions.length) {
+        return;
+      }
+      const next = draft.questions.map((q) => ({ ...q, showIf: q.showIf ? { ...q.showIf } : null }));
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(toIdx, 0, moved);
+
+      const posById = {};
+      const labelById = {};
+      next.forEach((q, i) => {
+        posById[q.id] = i;
+        labelById[q.id] = q.shortLabel || `Q${i + 1}`;
+      });
+
+      const invalidList = [];
+      next.forEach((q, i) => {
+        if (!q.showIf || !q.showIf.questionId) return;
+        const depIdx = posById[q.showIf.questionId];
+        if (depIdx === undefined || depIdx >= i) {
+          invalidList.push({
+            question: q,
+            label: q.shortLabel || `Q${i + 1}`,
+            depLabel: labelById[q.showIf.questionId] || q.showIf.questionId
+          });
+        }
+      });
+
+      if (invalidList.length > 0) {
+        const bulletLines = invalidList
+          .map((item) => `• "${item.label}" (conditioned on "${item.depLabel}")`)
+          .join('\n');
+        const ok = await customConfirm(
+          'Remove Invalid Branching?',
+          `Moving this question breaks conditional branching that depends on an earlier question:\n\n${bulletLines}\n\nContinue reordering and automatically remove ${invalidList.length === 1 ? 'this branching rule' : 'these branching rules'}?`,
+          'Reorder & Remove',
+          true
+        );
+        if (!ok) return;
+        for (const item of invalidList) {
+          item.question.showIf = null;
+          item.question.showBranch = false;
+        }
+        draft.questions = next;
+        previewStep = 0;
+        renderQuestions();
+        renderPreview();
+        showToast(`Reordered & removed ${invalidList.length} invalid branch${invalidList.length > 1 ? 'es' : ''}.`, 'warning');
+        return;
+      }
+
+      draft.questions = next;
+      previewStep = 0;
+      renderQuestions();
+      renderPreview();
+      showToast('Question order updated.', 'success', 2000);
+    }
+
+    // Desktop HTML5 Drag & Drop + Mobile Touch Drag on Grip Handles
+    let dragFromIdx = -1;
+    let dropTargetIdx = -1;
+
+    function clearDropIndicators() {
+      qWrap.querySelectorAll('[data-q-card]').forEach((c) => {
+        c.classList.remove('opacity-40', 'ring-2', 'ring-emerald-500', 'border-emerald-500');
+      });
+    }
+
+    qWrap.querySelectorAll('[data-drag-handle]').forEach((handle) => {
+      const idx = Number(handle.getAttribute('data-drag-handle'));
+      const card = qWrap.querySelector(`[data-q-card="${idx}"]`);
+
+      handle.addEventListener('dragstart', (e) => {
+        dragFromIdx = idx;
+        dropTargetIdx = idx;
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', String(idx));
+        if (card && e.dataTransfer.setDragImage) {
+          e.dataTransfer.setDragImage(card, 24, 24);
+        }
+        setTimeout(() => card?.classList.add('opacity-40'), 0);
+      });
+
+      handle.addEventListener('dragend', () => {
+        dragFromIdx = -1;
+        dropTargetIdx = -1;
+        clearDropIndicators();
+      });
+
+      // Touch drag support for mobile viewports
+      handle.addEventListener('touchstart', (e) => {
+        if (!e.touches?.length) return;
+        dragFromIdx = idx;
+        dropTargetIdx = idx;
+        card?.classList.add('opacity-40');
+      }, { passive: true });
+
+      handle.addEventListener('touchmove', (e) => {
+        if (dragFromIdx < 0 || !e.touches?.length) return;
+        e.preventDefault();
+        const touchY = e.touches[0].clientY;
+        let hovered = dragFromIdx;
+        qWrap.querySelectorAll('[data-q-card]').forEach((c) => {
+          const rect = c.getBoundingClientRect();
+          const cIdx = Number(c.getAttribute('data-q-card'));
+          c.classList.remove('ring-2', 'ring-emerald-500');
+          if (touchY >= rect.top && touchY <= rect.bottom) {
+            hovered = cIdx;
+            if (cIdx !== dragFromIdx) c.classList.add('ring-2', 'ring-emerald-500');
+          }
+        });
+        dropTargetIdx = hovered;
+      }, { passive: false });
+
+      handle.addEventListener('touchend', () => {
+        const from = dragFromIdx;
+        const to = dropTargetIdx;
+        dragFromIdx = -1;
+        dropTargetIdx = -1;
+        clearDropIndicators();
+        if (from >= 0 && to >= 0 && from !== to) {
+          attemptReorder(from, to);
+        }
+      });
+    });
+
+    qWrap.querySelectorAll('[data-q-card]').forEach((card) => {
+      const targetIdx = Number(card.getAttribute('data-q-card'));
+      card.addEventListener('dragover', (e) => {
+        if (dragFromIdx < 0) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (targetIdx !== dragFromIdx) {
+          card.classList.add('ring-2', 'ring-emerald-500');
+        }
+      });
+      card.addEventListener('dragleave', () => {
+        card.classList.remove('ring-2', 'ring-emerald-500');
+      });
+      card.addEventListener('drop', (e) => {
+        e.preventDefault();
+        const from = dragFromIdx >= 0 ? dragFromIdx : Number(e.dataTransfer.getData('text/plain'));
+        dragFromIdx = -1;
+        dropTargetIdx = -1;
+        clearDropIndicators();
+        if (!Number.isNaN(from) && from !== targetIdx) {
+          attemptReorder(from, targetIdx);
+        }
+      });
+    });
+
     qWrap.querySelectorAll('[data-q-type]').forEach((el) => el.addEventListener('change', (e) => {
       const i = Number(el.getAttribute('data-q-type'));
       draft.questions[i].type = e.target.value;
@@ -232,8 +388,25 @@ export function renderFormBuilder(container) {
       const i = Number(el.getAttribute('data-q-cond-val'));
       if (draft.questions[i].showIf) draft.questions[i].showIf.equals = e.target.value;
     }));
-    qWrap.querySelectorAll('[data-q-del]').forEach((el) => el.addEventListener('click', () => {
-      draft.questions.splice(Number(el.getAttribute('data-q-del')), 1);
+    qWrap.querySelectorAll('[data-q-del]').forEach((el) => el.addEventListener('click', async () => {
+      const idx = Number(el.getAttribute('data-q-del'));
+      const removed = draft.questions[idx];
+      const dependents = draft.questions.filter((q, i) => i !== idx && q.showIf?.questionId === removed.id);
+      if (dependents.length > 0) {
+        const lines = dependents.map((q) => `• "${q.shortLabel || q.id}"`).join('\n');
+        const ok = await customConfirm(
+          'Remove Question & Dependent Branching?',
+          `Deleting "${removed.shortLabel || 'this question'}" will also clear conditional branching on:\n\n${lines}\n\nContinue?`,
+          'Remove',
+          true
+        );
+        if (!ok) return;
+        for (const dep of dependents) {
+          dep.showIf = null;
+          dep.showBranch = false;
+        }
+      }
+      draft.questions.splice(idx, 1);
       previewStep = 0;
       renderQuestions();
       renderPreview();
