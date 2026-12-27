@@ -78,7 +78,17 @@ export async function routeNow() {
     updateNavChrome('forms-new');
     AppState.activeView = 'forms-new';
     LiveSync.setView('forms-new');
-    renderFormBuilder(container);
+    await renderFormBuilder(container);
+    return;
+  }
+
+  const formEditMatch = path.match(/^\/forms\/([^/]+)\/edit$/);
+  if (formEditMatch) {
+    updateNavChrome('dashboard');
+    AppState.activeView = 'form-edit';
+    AppState.activeFormId = decodeURIComponent(formEditMatch[1]);
+    LiveSync.setView(`form-edit:${AppState.activeFormId}`);
+    await renderFormBuilder(container, AppState.activeFormId);
     return;
   }
 

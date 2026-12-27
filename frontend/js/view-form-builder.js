@@ -1,89 +1,204 @@
-// Streamlined Consent Form Builder + Compact Live WhatsApp Preview
+// Streamlined Consent Form Builder & Editor (Draft + Already-Sent Forms)
+// Includes Drag-and-Drop Question Reordering, Branching Guards, and Level/Class/Group Targeting + Fuzzy Exclusions
 
 import { apiRequest } from './api.js';
 import { AppState } from './state.js';
-import { customAlert, customConfirm, escapeHtml, icon, showToast } from './ui.js';
+import { customAlert, customConfirm, escapeHtml, icon, showToast, statusBadge } from './ui.js';
 import { openSendFormModal } from './view-dashboard.js';
 import { LiveSync } from './live-sync.js';
+import { mountTargetingWidget, normalizeTargetConfig } from './targeting.js';
 
-export function renderFormBuilder(container) {
-  const draft = {
-    title: '',
-    sender_label: `${AppState.user?.name || 'Teacher'}${AppState.user?.department ? ' (' + AppState.user.department + ')' : ''}`,
-    description: '',
-    deadline_date: '',
-    dual_caregiver_mode: 'either',
-    dispatch_mode: 'template_push',
-    drive_file_id: '',
-    drive_file_url: '',
-    drive_file_name: '',
-    drive_file_mime: '',
-    file_sha256: '',
-    wa_media_id: '',
-    wa_media_uploaded_at: 0,
-    questions: [
-      {
-        id: 'q1',
-        type: 'consent',
-        shortLabel: 'Consent',
-        prompt: 'Do you give consent for your child to participate in this activity?',
-        options: ['Yes - I Consent', 'No - I Decline'],
-        flagOnValues: ['No - I Decline'],
-        showIf: null,
-        showBranch: false
-      },
-      {
-        id: 'q2',
-        type: 'buttons',
-        shortLabel: 'Allergies / Medical',
-        prompt: 'Does your child have any food allergies or medical conditions we should note?',
-        options: ['No', 'Yes'],
-        flagOnValues: ['Yes'],
-        showIf: { questionId: 'q1', equals: 'Yes - I Consent' },
-        showBranch: true
-      },
-      {
-        id: 'q3',
-        type: 'text',
-        shortLabel: 'Medical Details',
-        prompt: 'Please specify allergies, medication, or emergency notes.',
-        options: [],
-        flagIfNonEmpty: true,
-        showIf: { questionId: 'q2', equals: 'Yes' },
-        showBranch: true
+function formatSgtDateInput(epochSec) {
+  if (!epochSec) return '';
+  const d = new Date(Number(epochSec) * 1000);
+  if (Number.isNaN(d.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Singapore',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(d);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  return `${map.year}-${map.month}-${map.day}`;
+}
+
+export async function renderFormBuilder(container, editFormId = null) {
+  container.innerHTML = `<div class="p-10 text-center text-xs text-slate-400">Loading...</div>`;
+
+  const [dirRes, existingRes] = await Promise.all([
+    apiRequest('/api/directory'),
+    editFormId ? apiRequest(`/api/forms/${encodeURIComponent(editFormId)}/dashboard`) : Promise.resolve(null)
+  ]);
+
+  if (editFormId && (!existingRes || !existingRes.ok)) {
+    container.innerHTML = `<div class="p-5 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-semibold">${escapeHtml(existingRes?.error || 'Could not load form for editing.')}</div>`;
+    return;
+  }
+
+  const existingForm = existingRes?.form || null;
+  const existingSessions = existingRes?.sessions || [];
+  const existingFunnel = existingRes?.funnel || { total: 0, completed: 0, declined: 0, in_progress: 0 };
+  const isEditing = Boolean(existingForm);
+  const isSentForm = Boolean(existingForm && (existingForm.status === 'active' || existingSessions.length > 0));
+
+  // Track answered counts and recorded values per question ID for active-form human-error safeguards
+  const answeredCountByQid = {};
+  const recordedValuesByQid = {};
+  const originalQuestionById = {};
+  const existingSentStudentIds = new Set(existingSessions.map((s) => s.student_id));
+
+  if (existingForm) {
+    for (const q of existingForm.questions || []) {
+      originalQuestionById[q.id] = { ...q, options: [...(q.options || [])] };
+      answeredCountByQid[q.id] = 0;
+      recordedValuesByQid[q.id] = new Set();
+    }
+    for (const s of existingSessions) {
+      for (const [qid, val] of Object.entries(s.answers || {})) {
+        if (val === undefined || val === null || val === '') continue;
+        answeredCountByQid[qid] = (answeredCountByQid[qid] || 0) + 1;
+        const lbl = typeof val === 'object' ? String(val.label || val.value || '') : String(val);
+        if (lbl) {
+          if (!recordedValuesByQid[qid]) recordedValuesByQid[qid] = new Set();
+          recordedValuesByQid[qid].add(lbl);
+        }
       }
-    ]
-  };
+    }
+  }
+
+  const draft = existingForm
+    ? {
+        id: existingForm.id,
+        short_code: existingForm.short_code,
+        status: existingForm.status || 'draft',
+        title: existingForm.title || '',
+        sender_label: existingForm.sender_label || '',
+        description: existingForm.description || '',
+        deadline_date: formatSgtDateInput(existingForm.deadline_at),
+        dual_caregiver_mode: existingForm.dual_caregiver_mode === 'both' ? 'both' : 'either',
+        dispatch_mode: existingForm.dispatch_mode === 'caregiver_link' ? 'caregiver_link' : 'template_push',
+        drive_file_id: existingForm.drive_file_id || '',
+        drive_file_url: existingForm.drive_file_url || '',
+        drive_file_name: existingForm.drive_file_name || '',
+        drive_file_mime: existingForm.drive_file_mime || '',
+        file_sha256: existingForm.file_sha256 || '',
+        wa_media_id: existingForm.wa_media_id || '',
+        wa_media_uploaded_at: Number(existingForm.wa_media_uploaded_at || 0),
+        target_config: normalizeTargetConfig(existingForm.target_config || existingForm.target_summary),
+        questions: (existingForm.questions || []).map((q) => ({
+          ...q,
+          options: Array.isArray(q.options) ? [...q.options] : [],
+          showIf: q.showIf ? { ...q.showIf } : null,
+          showBranch: Boolean(q.showIf?.questionId)
+        }))
+      }
+    : {
+        id: null,
+        short_code: '',
+        status: 'draft',
+        title: '',
+        sender_label: `${AppState.user?.name || 'Teacher'}${AppState.user?.department ? ' (' + AppState.user.department + ')' : ''}`,
+        description: '',
+        deadline_date: '',
+        dual_caregiver_mode: 'either',
+        dispatch_mode: 'template_push',
+        drive_file_id: '',
+        drive_file_url: '',
+        drive_file_name: '',
+        drive_file_mime: '',
+        file_sha256: '',
+        wa_media_id: '',
+        wa_media_uploaded_at: 0,
+        target_config: normalizeTargetConfig(null),
+        questions: [
+          {
+            id: 'q1',
+            type: 'consent',
+            shortLabel: 'Consent',
+            prompt: 'Do you give consent for your child to participate in this activity?',
+            options: ['Yes - I Consent', 'No - I Decline'],
+            flagOnValues: ['No - I Decline'],
+            showIf: null,
+            showBranch: false
+          },
+          {
+            id: 'q2',
+            type: 'buttons',
+            shortLabel: 'Allergies / Medical',
+            prompt: 'Does your child have any food allergies or medical conditions we should note?',
+            options: ['No', 'Yes'],
+            flagOnValues: ['Yes'],
+            showIf: { questionId: 'q1', equals: 'Yes - I Consent' },
+            showBranch: true
+          },
+          {
+            id: 'q3',
+            type: 'text',
+            shortLabel: 'Medical Details',
+            prompt: 'Please specify allergies, medication, or emergency notes.',
+            options: [],
+            flagIfNonEmpty: true,
+            showIf: { questionId: 'q2', equals: 'Yes' },
+            showBranch: true
+          }
+        ]
+      };
 
   let previewStep = 0;
+  const headingTitle = isEditing ? (isSentForm ? 'Edit Sent Form' : 'Edit Draft') : 'New Form';
+  const backHref = isEditing ? `#/forms/${encodeURIComponent(draft.id)}` : '#/dashboard';
+  const activeToggleCls = 'px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400';
+  const idleToggleCls = 'px-2.5 py-1 rounded-lg text-slate-500';
 
   container.innerHTML = `
     <div class="mb-4 flex items-center justify-between gap-2">
-      <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">New Form</h1>
-      <div class="flex items-center gap-1.5">
-        <button id="btn-save-draft" type="button" title="Save Draft"
+      <div class="flex items-center gap-2 min-w-0">
+        ${isEditing ? `
+          <a href="${backHref}" title="Back" aria-label="Back"
+            class="p-2 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 shrink-0">
+            ${icon('back', 'w-4 h-4')}
+          </a>
+        ` : ''}
+        <div class="min-w-0 flex items-center gap-2">
+          <h1 class="text-lg sm:text-xl font-extrabold tracking-tight truncate">${headingTitle}</h1>
+          ${isEditing ? statusBadge(draft.status) : ''}
+          ${draft.short_code ? `<span class="hidden sm:inline font-mono text-[11px] text-slate-400">${escapeHtml(draft.short_code)}</span>` : ''}
+        </div>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button id="btn-save-draft" type="button" title="${isSentForm ? 'Save Changes' : 'Save Draft'}"
           class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
-          ${icon('save', 'w-4 h-4')} <span>Draft</span>
+          ${icon('save', 'w-4 h-4')} <span>${isSentForm ? 'Save' : 'Draft'}</span>
         </button>
-        <button id="btn-save-and-send" type="button" title="Save & Send via WhatsApp"
+        <button id="btn-save-and-send" type="button" title="${isSentForm ? 'Save & Send to Additional Recipients' : 'Save & Send via WhatsApp'}"
           class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs inline-flex items-center gap-1.5">
-          ${icon('send', 'w-4 h-4')} <span>Save &amp; Send</span>
+          ${icon('send', 'w-4 h-4')} <span>${isSentForm ? 'Save & Send New' : 'Save & Send'}</span>
         </button>
       </div>
     </div>
 
+    ${isSentForm ? `
+      <div class="mb-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+        ${icon('alert', 'w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400')}
+        <div class="space-y-0.5">
+          <div class="font-extrabold">Editing an already-sent form (${existingFunnel.total} session${existingFunnel.total === 1 ? '' : 's'}: ${existingFunnel.completed} completed, ${Math.max(0, existingFunnel.total - existingFunnel.completed - existingFunnel.declined)} pending)</div>
+          <div class="text-[11px] opacity-90">Already-completed responses keep their confirmed answers. Edits apply to newly dispatched and unfinished sessions, and are recorded in the hash-chained audit log.</div>
+        </div>
+      </div>
+    ` : ''}
+
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-      <!-- Left: Compact Builder -->
+      <!-- Left: Builder + Questions + Recipients & Exclusions -->
       <div class="lg:col-span-7 space-y-3.5">
         <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3">
-          <input id="fb-title" type="text" placeholder="Form title (e.g., P4 Science Excursion) *"
+          <input id="fb-title" type="text" value="${escapeHtml(draft.title)}" placeholder="Form title (e.g., P4 Science Excursion) *"
             class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <input id="fb-sender" type="text" value="${escapeHtml(draft.sender_label)}" placeholder="Sender (e.g., Ms. Tan, 4B)" aria-label="Sender"
               class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             <div class="relative">
-              <input id="fb-deadline" type="date" aria-label="Deadline" title="Response deadline"
+              <input id="fb-deadline" type="date" value="${escapeHtml(draft.deadline_date)}" aria-label="Deadline" title="Response deadline"
                 class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             </div>
           </div>
@@ -91,19 +206,28 @@ export function renderFormBuilder(container) {
           <!-- Compact Toggles + Attachment Chip -->
           <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
             <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="dual-toggle">
-              <button type="button" data-dual="either" class="px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400">Either Parent</button>
-              <button type="button" data-dual="both" class="px-2.5 py-1 rounded-lg text-slate-500">Both</button>
+              <button type="button" data-dual="either" class="${draft.dual_caregiver_mode === 'either' ? activeToggleCls : idleToggleCls}">Either Parent</button>
+              <button type="button" data-dual="both" class="${draft.dual_caregiver_mode === 'both' ? activeToggleCls : idleToggleCls}">Both</button>
             </div>
             <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="mode-toggle">
-              <button type="button" data-mode="template_push" class="px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400">WA Push</button>
-              <button type="button" data-mode="caregiver_link" class="px-2.5 py-1 rounded-lg text-slate-500">WA Link</button>
+              <button type="button" data-mode="template_push" class="${draft.dispatch_mode === 'template_push' ? activeToggleCls : idleToggleCls}">WA Push</button>
+              <button type="button" data-mode="caregiver_link" class="${draft.dispatch_mode === 'caregiver_link' ? activeToggleCls : idleToggleCls}">WA Link</button>
             </div>
             <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 hover:border-emerald-500 cursor-pointer font-bold text-slate-600 dark:text-neutral-300 transition-colors">
               ${icon('clip', 'w-3.5 h-3.5 text-emerald-600')}
-              <span id="fb-file-status" class="truncate max-w-[160px]">Attach PDF / Image</span>
+              <span id="fb-file-status" class="truncate max-w-[160px] ${draft.drive_file_name ? 'text-emerald-600 dark:text-emerald-400' : ''}">${escapeHtml(draft.drive_file_name || 'Attach PDF / Image')}</span>
               <input id="fb-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp" class="hidden" />
             </label>
           </div>
+        </div>
+
+        <!-- Recipients & Exclusions Card (Levels / Classes / Groups + Fuzzy Exclusions) -->
+        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Recipients &amp; Exclusions</span>
+            <span class="text-[10px] font-semibold text-slate-400">Levels · Classes · Groups · Fuzzy Exclude</span>
+          </div>
+          <div id="fb-targeting-root"></div>
         </div>
 
         <!-- Questions -->
@@ -137,12 +261,29 @@ export function renderFormBuilder(container) {
     </div>
   `;
 
+  // Mount live Recipients & Exclusions widget
+  let targetingWidget = null;
+  if (dirRes?.ok) {
+    targetingWidget = mountTargetingWidget(document.getElementById('fb-targeting-root'), {
+      directory: dirRes,
+      initialConfig: draft.target_config,
+      existingSentStudentIds,
+      onChange: (ev) => {
+        draft.target_config = ev.config;
+      }
+    });
+  } else {
+    document.getElementById('fb-targeting-root').innerHTML =
+      `<div class="text-xs text-rose-500">Could not load directory for targeting.</div>`;
+  }
+
   function renderQuestions() {
     const qWrap = document.getElementById('fb-questions-list');
     qWrap.innerHTML = draft.questions.map((q, idx) => {
       const priorQs = draft.questions.slice(0, idx);
       const showOpts = ['consent', 'buttons', 'list'].includes(q.type);
       const hasBranch = Boolean(q.showIf?.questionId) || q.showBranch;
+      const ansCnt = answeredCountByQid[q.id] || 0;
       return `
         <div class="p-3 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2 transition-all" data-q-card="${idx}" data-q-idx="${idx}">
           <div class="flex items-center justify-between gap-2">
@@ -154,6 +295,7 @@ export function renderFormBuilder(container) {
               <span class="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-extrabold flex items-center justify-center shrink-0">${idx + 1}</span>
               <input type="text" data-q-label="${idx}" value="${escapeHtml(q.shortLabel)}" placeholder="Short label" aria-label="Question label"
                 class="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-bold" />
+              ${ansCnt > 0 ? `<span title="${ansCnt} caregiver(s) already answered this question" class="hidden sm:inline-flex px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">${ansCnt} ans</span>` : ''}
             </div>
             <div class="flex items-center gap-1 shrink-0">
               <select data-q-type="${idx}" aria-label="Question type" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-[11px] font-bold">
@@ -202,7 +344,6 @@ export function renderFormBuilder(container) {
       `;
     }).join('');
 
-    // Reorder logic with automatic invalid-branch detection & user confirmation modal
     async function attemptReorder(fromIdx, toIdx) {
       if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= draft.questions.length || toIdx >= draft.questions.length) {
         return;
@@ -261,7 +402,6 @@ export function renderFormBuilder(container) {
       showToast('Question order updated.', 'success', 2000);
     }
 
-    // Desktop HTML5 Drag & Drop + Mobile Touch Drag on Grip Handles
     let dragFromIdx = -1;
     let dropTargetIdx = -1;
 
@@ -292,7 +432,6 @@ export function renderFormBuilder(container) {
         clearDropIndicators();
       });
 
-      // Touch drag support for mobile viewports
       handle.addEventListener('touchstart', (e) => {
         if (!e.touches?.length) return;
         dragFromIdx = idx;
@@ -392,12 +531,20 @@ export function renderFormBuilder(container) {
       const idx = Number(el.getAttribute('data-q-del'));
       const removed = draft.questions[idx];
       const dependents = draft.questions.filter((q, i) => i !== idx && q.showIf?.questionId === removed.id);
-      if (dependents.length > 0) {
-        const lines = dependents.map((q) => `• "${q.shortLabel || q.id}"`).join('\n');
+      const ansCnt = answeredCountByQid[removed.id] || 0;
+
+      if (ansCnt > 0 || dependents.length > 0) {
+        const warnings = [];
+        if (ansCnt > 0) {
+          warnings.push(`• ${ansCnt} caregiver(s) have ALREADY answered "${removed.shortLabel || removed.id}". Removing it will hide its column from the analytics matrix (raw audit history remains preserved).`);
+        }
+        if (dependents.length > 0) {
+          warnings.push(`• Conditional branching will also be cleared on: ${dependents.map((q) => `"${q.shortLabel || q.id}"`).join(', ')}.`);
+        }
         const ok = await customConfirm(
-          'Remove Question & Dependent Branching?',
-          `Deleting "${removed.shortLabel || 'this question'}" will also clear conditional branching on:\n\n${lines}\n\nContinue?`,
-          'Remove',
+          ansCnt > 0 ? 'Remove Answered Question?' : 'Remove Question & Dependent Branching?',
+          `${warnings.join('\n\n')}\n\nAre you sure you want to remove this question?`,
+          'Remove Question',
           true
         );
         if (!ok) return;
@@ -473,7 +620,7 @@ export function renderFormBuilder(container) {
     if (!b) return;
     draft.dual_caregiver_mode = b.getAttribute('data-dual');
     document.querySelectorAll('#dual-toggle button').forEach((x) => {
-      x.className = x === b ? 'px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400' : 'px-2.5 py-1 rounded-lg text-slate-500';
+      x.className = x === b ? activeToggleCls : idleToggleCls;
     });
   });
 
@@ -482,7 +629,7 @@ export function renderFormBuilder(container) {
     if (!b) return;
     draft.dispatch_mode = b.getAttribute('data-mode');
     document.querySelectorAll('#mode-toggle button').forEach((x) => {
-      x.className = x === b ? 'px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400' : 'px-2.5 py-1 rounded-lg text-slate-500';
+      x.className = x === b ? activeToggleCls : idleToggleCls;
     });
   });
 
@@ -508,7 +655,7 @@ export function renderFormBuilder(container) {
       const base64Data = String(reader.result || '').split(',')[1] || '';
       const up = await apiRequest('/api/forms/upload-reference', {
         method: 'POST',
-        body: { fileName: file.name, mimeType: file.type || 'application/pdf', base64Data }
+        body: { formId: draft.id || undefined, fileName: file.name, mimeType: file.type || 'application/pdf', base64Data }
       });
       if (up.ok) {
         draft.drive_file_id = up.driveFileId || '';
@@ -523,7 +670,7 @@ export function renderFormBuilder(container) {
         renderPreview();
         showToast('Attached to Drive.', 'success');
       } else {
-        statusEl.textContent = 'Attach PDF / Image';
+        statusEl.textContent = draft.drive_file_name || 'Attach PDF / Image';
         showToast(up.error || 'Upload failed', 'error');
       }
     };
@@ -533,11 +680,54 @@ export function renderFormBuilder(container) {
   async function saveForm(andSend) {
     if (!draft.title.trim()) { showToast('Enter a form title.', 'warning'); return; }
     if (draft.questions.some((q) => !q.prompt.trim())) { showToast('Fill every question prompt.', 'warning'); return; }
+
+    // Safeguard: validate targeting before Save & Send if user configured exclusions that wiped out everyone
+    const targetEval = targetingWidget ? targetingWidget.getEvaluation() : null;
+    if (targetEval?.isAllExcluded) {
+      await customAlert('All Included Students Excluded', 'Your exclusion list removes 100% of the included students (0 final recipients). Please adjust Recipients & Exclusions first.', 'error');
+      return;
+    }
+
+    // Safeguard for already-sent forms: warn clearly if edits alter questions that already have responses
+    if (isSentForm) {
+      const activeWarnings = [];
+      for (const q of draft.questions) {
+        const orig = originalQuestionById[q.id];
+        const ansCnt = answeredCountByQid[q.id] || 0;
+        if (!orig || ansCnt === 0) continue;
+        if (orig.type !== q.type) {
+          activeWarnings.push(`• "${q.shortLabel || q.id}" type changed (${orig.type} → ${q.type}) with ${ansCnt} existing response(s).`);
+        }
+        if (['consent', 'buttons', 'list'].includes(q.type)) {
+          const newOptSet = new Set((q.options || []).map((o) => o.toLowerCase()));
+          const removedUsed = [...(recordedValuesByQid[q.id] || [])].filter((v) => !newOptSet.has(v.toLowerCase()));
+          if (removedUsed.length > 0) {
+            activeWarnings.push(`• "${q.shortLabel || q.id}" removed option(s) already chosen by caregivers: ${removedUsed.join(', ')}.`);
+          }
+        }
+      }
+
+      const confirmMsg = activeWarnings.length
+        ? `This form has already been sent (${existingFunnel.total} session(s)). Your changes affect answered questions:\n\n${activeWarnings.join('\n')}\n\nExisting completed responses keep their confirmed snapshot. Save these changes anyway?`
+        : `This form has already been sent to ${existingFunnel.total} session(s). Existing completed responses remain unchanged; updates will apply to new and unfinished sessions.\n\nSave changes?`;
+
+      const ok = await customConfirm(
+        activeWarnings.length ? 'Confirm Active Form Edits' : 'Save Changes to Sent Form?',
+        confirmMsg,
+        'Save Changes',
+        activeWarnings.length > 0
+      );
+      if (!ok) return;
+    }
+
     const deadlineAt = draft.deadline_date ? Math.floor(new Date(draft.deadline_date + 'T23:59:00+08:00').getTime() / 1000) : null;
     const cleanQuestions = draft.questions.map(({ showBranch, ...q }) => q);
+    const targetConfig = targetingWidget ? targetingWidget.getConfig() : draft.target_config;
+
     const res = await apiRequest('/api/forms', {
       method: 'POST',
       body: {
+        id: draft.id || undefined,
         title: draft.title.trim(),
         sender_label: draft.sender_label.trim(),
         description: draft.description,
@@ -552,14 +742,18 @@ export function renderFormBuilder(container) {
         wa_media_id: draft.wa_media_id,
         wa_media_uploaded_at: draft.wa_media_uploaded_at,
         questions: cleanQuestions,
-        status: andSend ? 'active' : 'draft'
+        target_config: targetConfig,
+        status: isSentForm ? 'active' : (andSend ? 'active' : 'draft')
       }
     });
     if (!res.ok) { await customAlert('Save Failed', res.error || 'Could not save form', 'error'); return; }
     LiveSync.emit('forms', { id: res.id });
-    showToast(`Saved (${res.short_code}).`, 'success');
-    if (andSend) openSendFormModal(res.id, () => { window.location.hash = `#/forms/${encodeURIComponent(res.id)}`; });
-    else window.location.hash = `#/forms/${encodeURIComponent(res.id)}`;
+    showToast(isEditing ? `Updated (${res.short_code}).` : `Saved (${res.short_code}).`, 'success');
+    if (andSend) {
+      openSendFormModal(res.id, () => { window.location.hash = `#/forms/${encodeURIComponent(res.id)}`; }, targetConfig);
+    } else {
+      window.location.hash = `#/forms/${encodeURIComponent(res.id)}`;
+    }
   }
 
   document.getElementById('btn-save-draft')?.addEventListener('click', () => saveForm(false));

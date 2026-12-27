@@ -1813,6 +1813,44 @@ async function handleApi(request, env, ctx) {
     return jsonResp({ ok: true }, 200, request, env);
   }
 
+function deriveStudentLevel(student) {
+  const g = String(student?.grade || '').trim();
+  if (g) return g;
+  const cls = String(student?.class_name || '').trim();
+  const pref = cls.match(/^(P\d+|S\d+|Sec\s*\d+|K\d+|JC\d+)/i);
+  if (pref) return pref[1].replace(/\s+/g, ' ').toUpperCase().replace(/^SEC/, 'Sec');
+  const num = cls.match(/^(\d+)/);
+  if (num) return `Level ${num[1]}`;
+  return 'Unassigned';
+}
+
+function parseTargetConfig(raw) {
+  const empty = {
+    include: { allStudents: false, levels: [], classes: [], groups: [], students: [] },
+    exclude: { levels: [], classes: [], groups: [], students: [] }
+  };
+  if (!raw) return empty;
+  const obj = typeof raw === 'string' ? safeJsonParse(raw, null) : raw;
+  if (!obj || typeof obj !== 'object') return empty;
+  const inc = obj.include || {};
+  const exc = obj.exclude || {};
+  return {
+    include: {
+      allStudents: Boolean(inc.allStudents || obj.all_students),
+      levels: Array.isArray(inc.levels) ? [...new Set(inc.levels.map(String))] : (Array.isArray(obj.levels) ? [...new Set(obj.levels.map(String))] : []),
+      classes: Array.isArray(inc.classes) ? [...new Set(inc.classes.map(String))] : (Array.isArray(obj.class_names) ? [...new Set(obj.class_names.map(String))] : []),
+      groups: Array.isArray(inc.groups) ? [...new Set(inc.groups.map(String))] : (Array.isArray(obj.group_ids) ? [...new Set(obj.group_ids.map(String))] : []),
+      students: Array.isArray(inc.students) ? [...new Set(inc.students.map(String))] : (Array.isArray(obj.student_ids) ? [...new Set(obj.student_ids.map(String))] : [])
+    },
+    exclude: {
+      levels: Array.isArray(exc.levels) ? [...new Set(exc.levels.map(String))] : (Array.isArray(obj.exclude_levels) ? [...new Set(obj.exclude_levels.map(String))] : []),
+      classes: Array.isArray(exc.classes) ? [...new Set(exc.classes.map(String))] : (Array.isArray(obj.exclude_class_names) ? [...new Set(obj.exclude_class_names.map(String))] : []),
+      groups: Array.isArray(exc.groups) ? [...new Set(exc.groups.map(String))] : (Array.isArray(obj.exclude_group_ids) ? [...new Set(obj.exclude_group_ids.map(String))] : []),
+      students: Array.isArray(exc.students) ? [...new Set(exc.students.map(String))] : (Array.isArray(obj.exclude_student_ids) ? [...new Set(obj.exclude_student_ids.map(String))] : [])
+    }
+  };
+}
+
   // ---------- FORMS & DISPATCH ----------
   if (path === '/api/forms' && method === 'GET') {
     const query = user.role === 'admin'
@@ -1836,6 +1874,7 @@ async function handleApi(request, env, ctx) {
     const enriched = (forms || []).map((f) => ({
       ...f,
       questions: safeJsonParse(f.questions_json, []),
+      target_config: parseTargetConfig(f.target_summary),
       stats: statMap[f.id] || { total: 0, completed: 0, declined: 0, in_progress: 0, failed: 0, alerts: 0 }
     }));
     return jsonResp({ ok: true, forms: enriched }, 200, request, env);
@@ -1869,9 +1908,20 @@ async function handleApi(request, env, ctx) {
     }
     const ts = nowSec();
     const id = body.id || genId('frm');
-    const existing = body.id ? await env.DB.prepare('SELECT short_code FROM forms WHERE id = ?').bind(body.id).first() : null;
+    const existing = body.id ? await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(body.id).first() : null;
+    if (existing && user.role !== 'admin' && existing.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden: you do not have permission to edit this form' }, 403, request, env);
+    }
+
     const shortCode = existing?.short_code || genShortCode();
+    const ownerId = existing?.created_by || user.id;
     const senderLabel = String(body.sender_label || `${user.name}${user.department ? ' (' + user.department + ')' : ''}`).trim();
+    const nextStatus = existing?.status === 'active'
+      ? (['closed', 'archived'].includes(body.status) ? body.status : 'active')
+      : (body.status || existing?.status || 'draft');
+    const targetSummaryStr = body.target_config
+      ? JSON.stringify(parseTargetConfig(body.target_config))
+      : (body.target_summary !== undefined ? String(body.target_summary || '') : String(existing?.target_summary || ''));
 
     await env.DB.prepare(
       `INSERT INTO forms (
@@ -1890,16 +1940,25 @@ async function handleApi(request, env, ctx) {
          questions_json = excluded.questions_json, target_summary = excluded.target_summary,
          status = excluded.status, updated_at = excluded.updated_at`
     ).bind(
-      id, shortCode, title, String(body.description || ''), senderLabel, user.id,
+      id, shortCode, title, String(body.description || ''), senderLabel, ownerId,
       body.deadline_at ? Number(body.deadline_at) : null,
       body.dual_caregiver_mode === 'both' ? 'both' : 'either',
       body.dispatch_mode === 'caregiver_link' ? 'caregiver_link' : 'template_push',
       String(body.drive_file_id || ''), String(body.drive_file_url || ''), String(body.drive_file_name || ''),
       String(body.drive_file_mime || ''), String(body.file_sha256 || ''),
       String(body.wa_media_id || ''), Number(body.wa_media_uploaded_at || 0),
-      JSON.stringify(questions), String(body.target_summary || ''),
-      body.status || 'draft', ts, ts
+      JSON.stringify(questions), targetSummaryStr,
+      nextStatus, existing?.created_at || ts, ts
     ).run();
+
+    if (existing && existing.status === 'active') {
+      await recordAuditEvent(env, {
+        form_id: id,
+        action: 'form_edited',
+        value_text: `Edited by ${user.email}: "${title}" (${questions.length} questions)`,
+        file_sha256: String(body.file_sha256 || '')
+      });
+    }
 
     await enqueueOutbox(env, 'Forms', 'upsert', id, {
       form_id: id,
@@ -1914,15 +1973,15 @@ async function handleApi(request, env, ctx) {
       drive_file_url: String(body.drive_file_url || ''),
       file_sha256: String(body.file_sha256 || ''),
       wa_media_id: String(body.wa_media_id || ''),
-      status: body.status || 'draft',
+      status: nextStatus,
       question_count: questions.length,
       updated_utc: new Date().toISOString()
     });
 
-    return jsonResp({ ok: true, id, short_code: shortCode }, 200, request, env);
+    return jsonResp({ ok: true, id, short_code: shortCode, status: nextStatus }, 200, request, env);
   }
 
-  // Send Form in 1 Click
+  // Send Form in 1 Click (Supports Levels, Classes, Groups, Students + Exclusions)
   const sendMatch = path.match(/^\/api\/forms\/([^/]+)\/send$/);
   if (sendMatch && method === 'POST') {
     const formId = decodeURIComponent(sendMatch[1]);
@@ -1933,37 +1992,77 @@ async function handleApi(request, env, ctx) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const classNames = Array.isArray(body.class_names) ? body.class_names : [];
-    const groupIds = Array.isArray(body.group_ids) ? body.group_ids : [];
-    const studentIds = new Set(Array.isArray(body.student_ids) ? body.student_ids : []);
+    const cfg = parseTargetConfig(body.target_config || body);
 
-    if (body.all_students) {
-      const { results } = await env.DB.prepare(`SELECT id FROM students WHERE status = 'active'`).all();
-      for (const r of results || []) studentIds.add(r.id);
-    }
-    for (const cls of classNames) {
-      const { results } = await env.DB.prepare(`SELECT id FROM students WHERE class_name = ? AND status = 'active'`).bind(cls).all();
-      for (const r of results || []) studentIds.add(r.id);
-    }
-    for (const gid of groupIds) {
-      const { results } = await env.DB.prepare(`SELECT student_id FROM group_members WHERE group_id = ?`).bind(gid).all();
-      for (const r of results || []) studentIds.add(r.student_id);
+    const { results: activeStudents } = await env.DB.prepare(
+      `SELECT id, full_name, class_name, grade FROM students WHERE status = 'active'`
+    ).all();
+    const { results: allGroupMembers } = await env.DB.prepare(`SELECT group_id, student_id FROM group_members`).all();
+
+    const groupMemberMap = {};
+    for (const gm of allGroupMembers || []) {
+      if (!groupMemberMap[gm.group_id]) groupMemberMap[gm.group_id] = new Set();
+      groupMemberMap[gm.group_id].add(gm.student_id);
     }
 
-    if (studentIds.size === 0) {
-      return jsonResp({ ok: false, error: 'Select at least one student, class, or group to send to.' }, 400, request, env);
+    const activeById = new Map((activeStudents || []).map((s) => [s.id, { ...s, level: deriveStudentLevel(s) }]));
+    const incLevels = new Set(cfg.include.levels);
+    const incClasses = new Set(cfg.include.classes);
+    const excLevels = new Set(cfg.exclude.levels);
+    const excClasses = new Set(cfg.exclude.classes);
+
+    const includedSet = new Set();
+    for (const s of activeById.values()) {
+      if (cfg.include.allStudents || incLevels.has(s.level) || incClasses.has(s.class_name)) {
+        includedSet.add(s.id);
+      }
+    }
+    for (const gid of cfg.include.groups) {
+      for (const sid of groupMemberMap[gid] || []) {
+        if (activeById.has(sid)) includedSet.add(sid);
+      }
+    }
+    for (const sid of cfg.include.students) {
+      if (activeById.has(sid)) includedSet.add(sid);
+    }
+
+    if (includedSet.size === 0) {
+      return jsonResp({ ok: false, error: 'Select at least one level, class, group, or student to send to.' }, 400, request, env);
+    }
+
+    const excludedSet = new Set();
+    for (const s of activeById.values()) {
+      if (excLevels.has(s.level) || excClasses.has(s.class_name)) {
+        excludedSet.add(s.id);
+      }
+    }
+    for (const gid of cfg.exclude.groups) {
+      for (const sid of groupMemberMap[gid] || []) {
+        excludedSet.add(sid);
+      }
+    }
+    for (const sid of cfg.exclude.students) {
+      excludedSet.add(sid);
+    }
+
+    const studentIds = [...includedSet].filter((sid) => !excludedSet.has(sid));
+    const excludedCount = includedSet.size - studentIds.length;
+    if (studentIds.length === 0) {
+      return jsonResp({ ok: false, error: 'All included students were removed by your exclusion list (0 final recipients).' }, 400, request, env);
     }
 
     const settings = await getAllSettings(env);
     const ts = nowSec();
-    await env.DB.prepare(`UPDATE forms SET status = 'active', updated_at = ? WHERE id = ?`).bind(ts, formId).run();
+    await env.DB.prepare(`UPDATE forms SET status = 'active', target_summary = ?, updated_at = ? WHERE id = ?`)
+      .bind(JSON.stringify(cfg), ts, formId).run();
 
     let queuedSessions = 0;
     let queuedMessages = 0;
+    let skippedAlreadySent = 0;
     const phoneRankCounter = {};
 
     for (const sid of studentIds) {
-      const stu = await env.DB.prepare('SELECT * FROM students WHERE id = ?').bind(sid).first();
+      const stu = activeById.get(sid);
       if (!stu) continue;
       const { results: cgs } = await env.DB.prepare(
         `SELECT cg.*, sc.is_primary FROM caregivers cg
@@ -1976,7 +2075,10 @@ async function handleApi(request, env, ctx) {
         const existing = await env.DB.prepare(
           'SELECT id FROM sessions WHERE form_id = ? AND student_id = ? AND caregiver_id = ?'
         ).bind(formId, sid, cg.id).first();
-        if (existing) continue;
+        if (existing) {
+          skippedAlreadySent++;
+          continue;
+        }
 
         const rank = phoneRankCounter[cg.phone_e164] || 0;
         phoneRankCounter[cg.phone_e164] = rank + 1;
@@ -2005,6 +2107,12 @@ async function handleApi(request, env, ctx) {
       }
     }
 
+    await recordAuditEvent(env, {
+      form_id: formId,
+      action: 'form_dispatched',
+      value_text: `By ${user.email}: included=${includedSet.size}, excluded=${excludedCount}, final=${studentIds.length}, queued=${queuedSessions}, skipped_existing=${skippedAlreadySent}`
+    });
+
     // Opportunistically drain first micro-batch immediately in background
     if (queuedMessages > 0 && env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN) {
       ctx.waitUntil(drainDispatchQueue(env, 25));
@@ -2014,6 +2122,9 @@ async function handleApi(request, env, ctx) {
       ok: true,
       queuedSessions,
       queuedMessages,
+      skippedAlreadySent,
+      excludedCount,
+      finalStudentCount: studentIds.length,
       waConfigured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN),
       caregiverStartLink: settings.wa_display_phone
         ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
@@ -2119,7 +2230,7 @@ async function handleApi(request, env, ctx) {
 
     return jsonResp({
       ok: true,
-      form: { ...form, questions },
+      form: { ...form, questions, target_config: parseTargetConfig(form.target_summary) },
       funnel,
       questionStats: Object.values(questionStats),
       sessions: (sessions || []).map((s) => ({

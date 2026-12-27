@@ -4,6 +4,7 @@ import { apiRequest, getExportCsvUrl, getStoredToken } from './api.js';
 import { AppState } from './state.js';
 import { customAlert, customConfirm, escapeHtml, formatDateTime, icon, openCustomModal, showToast, statusBadge } from './ui.js';
 import { LiveSync } from './live-sync.js';
+import { mountTargetingWidget } from './targeting.js';
 
 export async function renderDashboardList(container) {
   container.innerHTML = `
@@ -106,6 +107,11 @@ export async function renderDashboardList(container) {
             </div>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
+            <a href="#/forms/${encodeURIComponent(f.id)}/edit" title="${f.status === 'draft' ? 'Edit Draft' : 'Edit Form'}" aria-label="Edit form"
+              class="p-2.5 sm:px-2.5 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
+              ${icon('edit', 'w-4 h-4')}
+              <span class="hidden md:inline">Edit</span>
+            </a>
             <button type="button" data-quick-send="${escapeHtml(f.id)}" title="1-Click Send via WhatsApp" aria-label="Send form"
               class="p-2.5 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
               ${icon('send', 'w-4 h-4')}
@@ -127,85 +133,102 @@ export async function renderDashboardList(container) {
   });
 }
 
-export async function openSendFormModal(formId, onDone) {
-  const dir = await apiRequest('/api/directory');
+export async function openSendFormModal(formId, onDone, prefillConfig = null) {
+  const [dir, formDash] = await Promise.all([
+    apiRequest('/api/directory'),
+    apiRequest(`/api/forms/${encodeURIComponent(formId)}/dashboard`)
+  ]);
   if (!dir.ok) {
     showToast(dir.error || 'Could not load directory', 'error');
     return;
   }
-  const students = dir.students || [];
-  const groups = dir.groups || [];
-  const classes = [...new Set(students.map((s) => s.class_name))].sort();
+
+  const formTitle = formDash.ok ? (formDash.form?.title || 'Consent Form') : 'Consent Form';
+  const initialConfig = prefillConfig || (formDash.ok ? formDash.form?.target_config : null);
+  const existingSentStudentIds = new Set(
+    (formDash.ok ? (formDash.sessions || []) : []).map((s) => s.student_id)
+  );
 
   openCustomModal({
     id: 'sendFormModal',
-    title: 'Send via WhatsApp',
-    maxWidth: 'max-w-md',
-    bodyHtml: `
-      <div class="space-y-3.5 text-xs">
-        <label class="flex items-center gap-2.5 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/50 dark:bg-emerald-950/30 cursor-pointer">
-          <input type="checkbox" id="send-all-students" class="rounded text-emerald-600 focus:ring-emerald-500" />
-          <span class="font-bold">All Students (${students.length})</span>
-        </label>
-
-        ${classes.length ? `
-          <div>
-            <div class="text-[11px] font-bold uppercase text-slate-400 mb-1.5">Classes</div>
-            <div class="grid grid-cols-3 gap-1.5 max-h-32 overflow-y-auto">
-              ${classes.map((c) => {
-                const cnt = students.filter((s) => s.class_name === c).length;
-                return `
-                  <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-neutral-800 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-neutral-800">
-                    <input type="checkbox" name="send-class" value="${escapeHtml(c)}" class="rounded text-emerald-600" />
-                    <span class="truncate">${escapeHtml(c)} <span class="text-slate-400">(${cnt})</span></span>
-                  </label>
-                `;
-              }).join('')}
-            </div>
-          </div>
-        ` : ''}
-
-        ${groups.length ? `
-          <div>
-            <div class="text-[11px] font-bold uppercase text-slate-400 mb-1.5">Groups</div>
-            <div class="grid grid-cols-2 gap-1.5 max-h-28 overflow-y-auto">
-              ${groups.map((g) => `
-                <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-neutral-800 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-neutral-800">
-                  <input type="checkbox" name="send-group" value="${escapeHtml(g.id)}" class="rounded text-emerald-600" />
-                  <span class="truncate">${escapeHtml(g.name)}</span>
-                </label>
-              `).join('')}
-            </div>
-          </div>
-        ` : ''}
-
-        ${students.length === 0 ? `<div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-semibold">Add students in People first.</div>` : ''}
-      </div>
-    `,
+    title: `Send: ${formTitle}`,
+    maxWidth: 'max-w-xl',
+    bodyHtml: `<div id="send-targeting-root"></div>`,
     footerHtml: `
       <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-semibold">Cancel</button>
-      <button type="button" id="confirm-send-btn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">${icon('send', 'w-3.5 h-3.5')} Send</button>
+      <button type="button" id="confirm-send-btn" disabled
+        class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5">
+        ${icon('send', 'w-3.5 h-3.5')} <span id="confirm-send-lbl">Send</span>
+      </button>
     `,
     onMount: (overlay, close) => {
-      overlay.querySelector('#confirm-send-btn')?.addEventListener('click', async () => {
-        const allStudents = Boolean(overlay.querySelector('#send-all-students')?.checked);
-        const classNames = [...overlay.querySelectorAll('input[name="send-class"]:checked')].map((i) => i.value);
-        const groupIds = [...overlay.querySelectorAll('input[name="send-group"]:checked')].map((i) => i.value);
-        if (!allStudents && classNames.length === 0 && groupIds.length === 0) {
-          showToast('Select a class, group, or All Students.', 'warning');
-          return;
+      const root = overlay.querySelector('#send-targeting-root');
+      const btn = overlay.querySelector('#confirm-send-btn');
+      const lbl = overlay.querySelector('#confirm-send-lbl');
+
+      let latestEval = null;
+      const widget = mountTargetingWidget(root, {
+        directory: dir,
+        initialConfig,
+        existingSentStudentIds,
+        onChange: (ev) => {
+          latestEval = ev;
+          const targetNew = existingSentStudentIds.size > 0 ? ev.newStudents.length : ev.finalStudents.length;
+          const targetCgs = existingSentStudentIds.size > 0 ? ev.newCaregiverCount : ev.finalCaregiverCount;
+          const blocked = ev.isEmptyInclusion || ev.isAllExcluded || targetNew === 0 || targetCgs === 0;
+          btn.disabled = blocked;
+          if (ev.isEmptyInclusion) lbl.textContent = 'Select Recipients';
+          else if (ev.isAllExcluded) lbl.textContent = '0 Recipients (All Excluded)';
+          else if (existingSentStudentIds.size > 0 && targetNew === 0) lbl.textContent = 'All Already Sent';
+          else if (targetCgs === 0) lbl.textContent = 'No Active Caregivers';
+          else lbl.textContent = existingSentStudentIds.size > 0
+            ? `Send to ${targetNew} New (${targetCgs} CG)`
+            : `Send to ${targetNew} Student${targetNew === 1 ? '' : 's'} (${targetCgs} CG)`;
         }
-        const btn = overlay.querySelector('#confirm-send-btn');
+      });
+
+      btn?.addEventListener('click', async () => {
+        const ev = latestEval || widget.getEvaluation();
+        const summary = widget.getSummary();
+        const targetNew = existingSentStudentIds.size > 0 ? ev.newStudents.length : ev.finalStudents.length;
+        const targetCgs = existingSentStudentIds.size > 0 ? ev.newCaregiverCount : ev.finalCaregiverCount;
+        if (ev.isEmptyInclusion || ev.isAllExcluded || targetNew === 0 || targetCgs === 0) return;
+
+        const lines = [
+          `Form: ${formTitle}`,
+          `Include: ${summary.includeText}`,
+          `Exclude: ${summary.excludeText}`,
+          `Final: ${ev.finalStudents.length} student(s) (${ev.excludedCount} excluded)`
+        ];
+        if (existingSentStudentIds.size > 0) {
+          lines.push(`Duplicate Guard: ${ev.alreadySentStudents.length} already sent (skipped) · ${targetNew} new student(s) (${targetCgs} caregiver(s))`);
+        } else {
+          lines.push(`Messages to queue: ${targetCgs} caregiver(s)`);
+        }
+        if (ev.noCaregiverStudents.length > 0) {
+          lines.push(`Notice: ${ev.noCaregiverStudents.length} student(s) have no active caregiver and will be skipped.`);
+        }
+
+        const ok = await customConfirm('Confirm WhatsApp Dispatch', lines.join('\n'), 'Dispatch Now', false);
+        if (!ok) return;
+
         btn.disabled = true;
-        btn.textContent = 'Sending...';
+        lbl.textContent = 'Sending...';
         const res = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/send`, {
           method: 'POST',
-          body: { all_students: allStudents, class_names: classNames, group_ids: groupIds }
+          body: { target_config: widget.getConfig() }
         });
         close();
         if (res.ok) {
           LiveSync.emit('forms', { formId });
-          showToast(res.waConfigured ? `Dispatched to ${res.queuedSessions} caregiver(s).` : `Queued ${res.queuedSessions} session(s).`, 'success', 4000);
+          const skipNote = res.skippedAlreadySent ? ` (${res.skippedAlreadySent} already sent skipped)` : '';
+          showToast(
+            res.waConfigured
+              ? `Dispatched to ${res.queuedSessions} caregiver(s)${skipNote}.`
+              : `Queued ${res.queuedSessions} session(s)${skipNote}.`,
+            'success',
+            4500
+          );
           if (typeof onDone === 'function') onDone();
         } else {
           await customAlert('Dispatch Error', res.error || 'Failed to send form', 'error');
@@ -255,6 +278,10 @@ export async function renderFormAnalytics(container, formId) {
 
       <!-- Compact Icon Action Toolbar -->
       <div class="flex items-center gap-1.5 shrink-0">
+        <a href="#/forms/${encodeURIComponent(form.id)}/edit" title="${form.status === 'draft' ? 'Edit Draft' : 'Edit Form'}" aria-label="Edit Form"
+          class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
+          ${icon('edit', 'w-4 h-4')} <span class="hidden sm:inline">Edit</span>
+        </a>
         <button id="btn-send-more" type="button" title="1-Click Send" aria-label="Send"
           class="p-2 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('send', 'w-4 h-4')} <span class="hidden sm:inline">Send</span>
