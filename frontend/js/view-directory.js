@@ -301,13 +301,26 @@ export async function renderDirectoryView(container) {
             <div class="font-bold truncate">${escapeHtml(g.name)}</div>
             <div class="text-[10px] text-slate-400 uppercase">${escapeHtml(g.type)} · ${cnt}</div>
           </div>
-          <button type="button" data-del-grp="${escapeHtml(g.id)}" title="Delete group" aria-label="Delete group"
-            class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50">
-            ${icon('trash', 'w-3.5 h-3.5')}
-          </button>
+          <div class="inline-flex items-center gap-1 shrink-0">
+            <button type="button" data-edit-grp="${escapeHtml(g.id)}" title="Edit group" aria-label="Edit group"
+              class="p-1.5 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 dark:hover:bg-emerald-950/50">
+              ${icon('edit', 'w-3.5 h-3.5')}
+            </button>
+            <button type="button" data-del-grp="${escapeHtml(g.id)}" title="Delete group" aria-label="Delete group"
+              class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50">
+              ${icon('trash', 'w-3.5 h-3.5')}
+            </button>
+          </div>
         </div>
       `;
     }).join('');
+
+    wrap.querySelectorAll('[data-edit-grp]').forEach((b) => {
+      b.addEventListener('click', () => {
+        const grp = AppState.directory.groups.find((g) => g.id === b.getAttribute('data-edit-grp'));
+        if (grp) openGroupModal(grp);
+      });
+    });
 
     wrap.querySelectorAll('[data-del-grp]').forEach((b) => {
       b.addEventListener('click', async () => {
@@ -317,6 +330,91 @@ export async function renderDirectoryView(container) {
         LiveSync.emit('directory');
         renderDirectoryView(container);
       });
+    });
+  }
+
+  function openGroupModal(existingGroup = null) {
+    const isEdit = Boolean(existingGroup);
+    const selectedSet = new Set(
+      isEdit
+        ? AppState.directory.groupMembers.filter((m) => m.group_id === existingGroup.id).map((m) => m.student_id)
+        : []
+    );
+
+    openCustomModal({
+      id: 'groupEditModal',
+      title: isEdit ? 'Edit Group' : 'New Group',
+      bodyHtml: `
+        <div class="space-y-3 text-xs">
+          <div class="grid grid-cols-2 gap-2">
+            <input id="grp-name" type="text" value="${escapeHtml(existingGroup?.name || '')}" placeholder="Group name *"
+              class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black font-semibold" />
+            <select id="grp-type" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black">
+              <option value="cca" ${existingGroup?.type === 'cca' ? 'selected' : ''}>CCA</option>
+              <option value="custom" ${existingGroup?.type === 'custom' ? 'selected' : ''}>Custom</option>
+              <option value="class" ${existingGroup?.type === 'class' ? 'selected' : ''}>Class</option>
+            </select>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase text-slate-400">Members (<span id="grp-sel-count">${selectedSet.size}</span>)</span>
+            <input id="grp-stu-search" type="search" placeholder="Filter students..." aria-label="Filter students"
+              class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs w-40" />
+          </div>
+          <div id="grp-stu-list" class="max-h-48 overflow-y-auto border border-slate-200 dark:border-neutral-800 rounded-xl p-2 space-y-1">
+            ${AppState.directory.students.map((st) => `
+              <label data-stu-label="${escapeHtml((st.full_name + ' ' + st.class_name).toLowerCase())}"
+                class="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-slate-50 dark:hover:bg-neutral-900 cursor-pointer">
+                <input type="checkbox" name="grp-stu" value="${escapeHtml(st.id)}" ${selectedSet.has(st.id) ? 'checked' : ''} class="rounded text-emerald-600" />
+                <span><strong>${escapeHtml(st.full_name)}</strong> <span class="text-slate-400">(${escapeHtml(st.class_name)})</span></span>
+              </label>
+            `).join('') || '<p class="text-slate-400 p-2">Add students first.</p>'}
+          </div>
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-semibold">Cancel</button>
+        <button type="button" id="save-grp-btn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          ${icon('save', 'w-3.5 h-3.5')} ${isEdit ? 'Update' : 'Save'}
+        </button>
+      `,
+      onMount: (overlay, close) => {
+        const countEl = overlay.querySelector('#grp-sel-count');
+        overlay.querySelector('#grp-stu-list')?.addEventListener('change', () => {
+          const checked = overlay.querySelectorAll('input[name="grp-stu"]:checked').length;
+          if (countEl) countEl.textContent = String(checked);
+        });
+        overlay.querySelector('#grp-stu-search')?.addEventListener('input', (e) => {
+          const term = e.target.value.trim().toLowerCase();
+          overlay.querySelectorAll('[data-stu-label]').forEach((lbl) => {
+            lbl.classList.toggle('hidden', Boolean(term) && !lbl.getAttribute('data-stu-label').includes(term));
+          });
+        });
+        overlay.querySelector('#save-grp-btn')?.addEventListener('click', async () => {
+          const name = overlay.querySelector('#grp-name').value.trim();
+          if (!name) { showToast('Enter a group name.', 'warning'); return; }
+          const studentIds = [...overlay.querySelectorAll('input[name="grp-stu"]:checked')].map((i) => i.value);
+          const btn = overlay.querySelector('#save-grp-btn');
+          btn.disabled = true;
+          const r = await apiRequest('/api/directory/groups', {
+            method: 'POST',
+            body: {
+              id: existingGroup?.id || undefined,
+              name,
+              type: overlay.querySelector('#grp-type').value,
+              student_ids: studentIds
+            }
+          });
+          if (r.ok) {
+            close();
+            LiveSync.emit('directory');
+            showToast(isEdit ? 'Group updated.' : 'Group saved.', 'success');
+            renderDirectoryView(container);
+          } else {
+            btn.disabled = false;
+            showToast(r.error || 'Save failed', 'error');
+          }
+        });
+      }
     });
   }
 
@@ -358,44 +456,5 @@ export async function renderDirectoryView(container) {
     });
   });
 
-  document.getElementById('btn-new-group')?.addEventListener('click', () => {
-    openCustomModal({
-      title: 'New Group',
-      bodyHtml: `
-        <div class="space-y-3 text-xs">
-          <div class="grid grid-cols-2 gap-2">
-            <input id="grp-name" type="text" placeholder="Group name *" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
-            <select id="grp-type" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black">
-              <option value="cca">CCA</option>
-              <option value="custom">Custom</option>
-              <option value="class">Class</option>
-            </select>
-          </div>
-          <div class="max-h-44 overflow-y-auto border border-slate-200 dark:border-neutral-800 rounded-xl p-2 space-y-1">
-            ${AppState.directory.students.map((st) => `
-              <label class="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-50 dark:hover:bg-neutral-800 cursor-pointer">
-                <input type="checkbox" name="grp-stu" value="${escapeHtml(st.id)}" class="rounded text-emerald-600" />
-                <span><strong>${escapeHtml(st.full_name)}</strong> (${escapeHtml(st.class_name)})</span>
-              </label>
-            `).join('') || '<p class="text-slate-400 p-2">Add students first.</p>'}
-          </div>
-        </div>
-      `,
-      footerHtml: `
-        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-semibold">Cancel</button>
-        <button type="button" id="save-grp-btn" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Save</button>
-      `,
-      onMount: (overlay, close) => {
-        overlay.querySelector('#save-grp-btn')?.addEventListener('click', async () => {
-          const studentIds = [...overlay.querySelectorAll('input[name="grp-stu"]:checked')].map((i) => i.value);
-          const r = await apiRequest('/api/directory/groups', {
-            method: 'POST',
-            body: { name: overlay.querySelector('#grp-name').value.trim(), type: overlay.querySelector('#grp-type').value, student_ids: studentIds }
-          });
-          if (r.ok) { close(); LiveSync.emit('directory'); showToast('Group saved.', 'success'); renderDirectoryView(container); }
-          else showToast(r.error || 'Save failed', 'error');
-        });
-      }
-    });
-  });
+  document.getElementById('btn-new-group')?.addEventListener('click', () => openGroupModal(null));
 }
