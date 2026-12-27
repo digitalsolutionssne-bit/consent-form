@@ -2248,6 +2248,22 @@ async function handleApi(request, env, ctx) {
     return jsonResp({ ok: true, sessionId: sess.id, result: out }, 200, request, env);
   }
 
+  if (path === '/api/admin/wa-diagnostics' && method === 'GET') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    if (!env.WA_ACCESS_TOKEN || !env.WA_PHONE_NUMBER_ID) return jsonResp({ ok: false, error: 'Missing WA secrets' }, 400, request, env);
+    const headers = { Authorization: `Bearer ${env.WA_ACCESS_TOKEN}` };
+    const wabaId = url.searchParams.get('wabaId') || '1768367641285912';
+    const [phoneRes, wabaRes, permsRes, plainTestRes] = await Promise.all([
+      fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(env.WA_PHONE_NUMBER_ID)}?fields=id,display_phone_number,verified_name,status,quality_rating,health_status,code_verification_status`, { headers }).then((r) => r.json()).catch((e) => ({ err: String(e) })),
+      fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(wabaId)}?fields=id,name,account_review_status,business_verification_status,health_status`, { headers }).then((r) => r.json()).catch((e) => ({ err: String(e) })),
+      fetch(`https://graph.facebook.com/v21.0/me/permissions`, { headers }).then((r) => r.json()).catch((e) => ({ err: String(e) })),
+      url.searchParams.get('testTextPhone')
+        ? sendWhatsAppMessage(env, { to: String(url.searchParams.get('testTextPhone')).replace(/\D/g, ''), type: 'text', text: { body: 'ConsentHub Dev diagnostic text test' } })
+        : Promise.resolve(null)
+    ]);
+    return jsonResp({ ok: true, phone: phoneRes, waba: wabaRes, permissions: permsRes, plainTextTest: plainTestRes }, 200, request, env);
+  }
+
   return jsonResp({ ok: false, error: `Route not found: ${method} ${path}` }, 404, request, env);
 }
 
