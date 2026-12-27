@@ -342,6 +342,11 @@ function handleSheetsSync(items) {
     counts[tabName] = upsertTabRows(ws.spreadsheet, tabName, grouped[tabName]);
   }
 
+  // Also mirror each session into a dedicated per-form sheet tab (Form_<short_code>) with one column per question
+  if (grouped.Sessions && grouped.Sessions.length > 0) {
+    upsertPerFormQuestionTabs(ws.spreadsheet, grouped.Sessions);
+  }
+
   if (rawAuditEntries.length > 0) {
     handleAppendRawAudit(rawAuditEntries);
   }
@@ -438,6 +443,102 @@ function upsertTabRows(spreadsheet, tabName, items) {
   }
 
   return updatedCount;
+}
+
+function upsertPerFormQuestionTabs(spreadsheet, sessionItems) {
+  var byForm = {};
+  for (var i = 0; i < sessionItems.length; i++) {
+    var p = sessionItems[i].payload || {};
+    var code = String(p.form_short_code || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    var qCols = Array.isArray(p.question_columns) ? p.question_columns : [];
+    if (!code || !qCols.length) continue;
+    var tabName = 'Form_' + code;
+    if (!byForm[tabName]) byForm[tabName] = [];
+    byForm[tabName].push(sessionItems[i]);
+  }
+
+  var baseHeaders = ['session_id', 'student_name', 'class_name', 'caregiver_name', 'caregiver_phone', 'status', 'consent_outcome', 'confirmed_utc'];
+  var tabs = Object.keys(byForm);
+  for (var t = 0; t < tabs.length; t++) {
+    var tabName = tabs[t];
+    var items = byForm[tabName];
+    var sampleCols = items[items.length - 1].payload.question_columns || [];
+    var headers = baseHeaders.slice();
+    for (var q = 0; q < sampleCols.length; q++) {
+      headers.push(String(sampleCols[q].header || ('Q' + (q + 1))));
+    }
+
+    var sheet = spreadsheet.getSheetByName(tabName);
+    if (!sheet) {
+      sheet = spreadsheet.insertSheet(tabName);
+    }
+    if (sheet.getLastRow() === 0) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      sheet.setFrozenRows(1);
+      sheet.getRange(1, 1, 1, headers.length)
+        .setFontWeight('bold')
+        .setBackground('#065f46')
+        .setFontColor('#ffffff');
+    } else {
+      // Ensure any newly added question headers exist in row 1
+      var existingWidth = Math.max(sheet.getLastColumn(), headers.length);
+      var currentHeaders = sheet.getRange(1, 1, 1, existingWidth).getValues()[0];
+      for (var h = 0; h < headers.length; h++) {
+        if (!currentHeaders[h]) {
+          sheet.getRange(1, h + 1).setValue(headers[h]).setFontWeight('bold').setBackground('#065f46').setFontColor('#ffffff');
+        }
+      }
+    }
+
+    var lastRow = sheet.getLastRow();
+    var keyMap = {};
+    if (lastRow >= 2) {
+      var keys = sheet.getRange(2, 1, lastRow - 1, 1).getValues();
+      for (var r = 0; r < keys.length; r++) {
+        var k = String(keys[r][0] || '');
+        if (k) keyMap[k] = r + 2;
+      }
+    }
+
+    var toAppend = [];
+    for (var idx = 0; idx < items.length; idx++) {
+      var item = items[idx];
+      var payload = item.payload || {};
+      var sid = String(item.row_id || payload.session_id || '');
+      if (!sid) continue;
+      var qColumns = Array.isArray(payload.question_columns) ? payload.question_columns : [];
+      var row = [
+        sid,
+        payload.student_name || '',
+        payload.class_name || '',
+        payload.caregiver_name || '',
+        payload.caregiver_phone || '',
+        payload.status || '',
+        payload.consent_outcome || '',
+        payload.confirmed_utc || ''
+      ];
+      var qMap = {};
+      for (var qm = 0; qm < qColumns.length; qm++) {
+        if (qColumns[qm] && qColumns[qm].id) qMap[qColumns[qm].id] = qColumns[qm].value || '';
+      }
+      for (var c = 0; c < sampleCols.length; c++) {
+        var colId = sampleCols[c] && sampleCols[c].id;
+        var val = (colId && Object.prototype.hasOwnProperty.call(qMap, colId))
+          ? qMap[colId]
+          : (qColumns[c] ? (qColumns[c].value || '') : '');
+        row.push(val);
+      }
+      if (keyMap[sid]) {
+        sheet.getRange(keyMap[sid], 1, 1, row.length).setValues([row]);
+      } else {
+        toAppend.push(row);
+        keyMap[sid] = lastRow + toAppend.length;
+      }
+    }
+    if (toAppend.length > 0) {
+      sheet.getRange(lastRow + 1, 1, toAppend.length, headers.length).setValues(toAppend);
+    }
+  }
 }
 
 // =========================================================

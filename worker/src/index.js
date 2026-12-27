@@ -387,7 +387,8 @@ async function callSignedGas(env, action, data = {}, bootstrap = false) {
 
 async function syncSessionToOutbox(env, sessionId) {
   const row = await env.DB.prepare(
-    `SELECT s.*, f.title AS form_title, st.full_name AS student_name, st.class_name,
+    `SELECT s.*, f.title AS form_title, f.short_code AS form_short_code, f.questions_json AS form_questions_json,
+            st.full_name AS student_name, st.class_name,
             cg.full_name AS caregiver_name
      FROM sessions s
      LEFT JOIN forms f ON f.id = s.form_id
@@ -398,11 +399,22 @@ async function syncSessionToOutbox(env, sessionId) {
   if (!row) return;
 
   const answers = safeJsonParse(row.answers_json, {});
+  const questions = safeJsonParse(row.form_questions_json, []);
+  const questionColumns = questions.map((q, idx) => ({
+    id: q.id,
+    header: `Q${idx + 1}. ${q.shortLabel || (q.prompt || '').slice(0, 30) || q.id}`,
+    value: (() => {
+      const a = answers[q.id];
+      if (a === undefined || a === null) return '';
+      return typeof a === 'object' ? (a.label || a.value || a.driveFileUrl || '') : String(a);
+    })()
+  }));
   const summary = Object.entries(answers).map(([k, v]) => `${k}: ${typeof v === 'object' ? (v.label || v.text || JSON.stringify(v)) : v}`).join(' | ');
 
   await enqueueOutbox(env, 'Sessions', 'upsert', row.id, {
     session_id: row.id,
     form_id: row.form_id,
+    form_short_code: row.form_short_code || '',
     form_title: row.form_title || '',
     student_id: row.student_id,
     student_name: row.student_name || '',
@@ -416,6 +428,7 @@ async function syncSessionToOutbox(env, sessionId) {
     current_q_idx: row.current_q_idx,
     answers_summary: summary,
     answers_json: row.answers_json,
+    question_columns: questionColumns,
     last_wamid: row.last_wamid || '',
     error_code: row.error_code || '',
     confirmed_utc: isoFromSec(row.confirmed_at),
@@ -2246,7 +2259,16 @@ async function handleApi(request, env, ctx) {
   }
 
   if (path === '/api/admin/sync-now' && method === 'POST') {
-    const res = await drainSyncOutbox(env, MAX_CRON_SYNC_BATCH);
+    const body = await request.json().catch(() => ({}));
+    if (body.backfillSessions !== false) {
+      const { results: recentSessions } = await env.DB.prepare(
+        `SELECT id FROM sessions ORDER BY updated_at DESC LIMIT 60`
+      ).all();
+      for (const s of recentSessions || []) {
+        await syncSessionToOutbox(env, s.id);
+      }
+    }
+    const res = await drainSyncOutbox(env, Math.max(MAX_CRON_SYNC_BATCH, 100));
     return jsonResp({ ok: true, syncResult: res }, 200, request, env);
   }
 

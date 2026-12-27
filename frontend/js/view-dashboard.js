@@ -229,6 +229,8 @@ export async function renderFormAnalytics(container, formId) {
 
   const pendingCount = funnel.queued + funnel.sent + funnel.delivered + funnel.read + funnel.in_progress;
   const issueCount = funnel.declined + funnel.failed;
+  const questions = Array.isArray(form.questions) ? form.questions : [];
+  const totalCols = 4 + questions.length;
 
   container.innerHTML = `
     <div class="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -351,11 +353,15 @@ export async function renderFormAnalytics(container, formId) {
         <table class="w-full text-left text-xs">
           <thead class="bg-slate-50 dark:bg-neutral-900/80 text-[10px] uppercase text-slate-400">
             <tr>
-              <th class="px-3.5 py-2.5 font-bold">Student</th>
-              <th class="px-3.5 py-2.5 font-bold">Caregiver</th>
-              <th class="px-3.5 py-2.5 font-bold">Status</th>
-              <th class="px-3.5 py-2.5 font-bold hidden sm:table-cell">Flags</th>
-              <th class="px-3.5 py-2.5 font-bold text-right">Actions</th>
+              <th class="px-3.5 py-2.5 font-bold whitespace-nowrap">Student</th>
+              <th class="px-3.5 py-2.5 font-bold whitespace-nowrap">Caregiver</th>
+              <th class="px-3.5 py-2.5 font-bold whitespace-nowrap">Status</th>
+              ${questions.map((q, idx) => `
+                <th class="px-3.5 py-2.5 font-bold whitespace-nowrap max-w-[180px] truncate" title="${escapeHtml(q.prompt || '')}">
+                  Q${idx + 1}. ${escapeHtml(q.shortLabel || q.prompt?.slice(0, 22) || `Q${idx + 1}`)}
+                </th>
+              `).join('')}
+              <th class="px-3.5 py-2.5 font-bold text-right whitespace-nowrap">Actions</th>
             </tr>
           </thead>
           <tbody id="sessions-tbody" class="divide-y divide-slate-100 dark:divide-neutral-800"></tbody>
@@ -378,39 +384,76 @@ export async function renderFormAnalytics(container, formId) {
       else if (statusFilter === 'completed' && s.status !== 'completed') return false;
       else if (statusFilter === 'failed' && !['failed', 'declined'].includes(s.status)) return false;
       if (searchQuery) {
-        const hay = `${s.student_name} ${s.class_name} ${s.caregiver_name} ${s.caregiver_phone}`.toLowerCase();
+        const ansText = Object.values(s.answers || {})
+          .map((a) => (a && typeof a === 'object' ? (a.label || a.value || '') : String(a || '')))
+          .join(' ');
+        const hay = `${s.student_name} ${s.class_name} ${s.caregiver_name} ${s.caregiver_phone} ${ansText}`.toLowerCase();
         if (!hay.includes(searchQuery)) return false;
       }
       return true;
     });
 
     if (!filtered.length) {
-      tbody.innerHTML = `<tr><td colspan="5" class="px-4 py-8 text-center text-slate-400">No matching responses.</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="${totalCols}" class="px-4 py-8 text-center text-slate-400">No matching responses.</td></tr>`;
       return;
     }
 
     tbody.innerHTML = filtered.map((s) => {
       const fallbackUrl = `${window.location.origin}${window.location.pathname}#/respond/${encodeURIComponent(s.fallback_token)}`;
+      const qCells = questions.map((q) => {
+        const raw = s.answers?.[q.id];
+        if (raw === undefined || raw === null || raw === '') {
+          return `<td class="px-3.5 py-2.5 text-slate-300 dark:text-neutral-700 whitespace-nowrap">—</td>`;
+        }
+        const label = typeof raw === 'object' ? String(raw.label || raw.value || '') : String(raw);
+        const fileUrl = typeof raw === 'object' ? (raw.driveFileUrl || '') : '';
+        const lower = label.toLowerCase();
+        const isFlagged =
+          (Array.isArray(q.flagOnValues) && q.flagOnValues.some((fv) => lower.includes(String(fv).toLowerCase()))) ||
+          (q.flagIfNonEmpty && label.trim() && !['none', 'no', 'nil'].includes(lower.trim()));
+
+        if (fileUrl) {
+          return `<td class="px-3.5 py-2.5 whitespace-nowrap">
+            <a href="${escapeHtml(fileUrl)}" target="_blank" rel="noopener" class="inline-flex items-center gap-1 text-teal-600 dark:text-teal-400 font-semibold hover:underline">
+              ${icon('clip', 'w-3.5 h-3.5')} <span class="max-w-[140px] truncate">${escapeHtml(label || 'File')}</span>
+            </a>
+          </td>`;
+        }
+        if (q.type === 'consent') {
+          const declined = lower.includes('no') || lower.includes('decline');
+          const cls = declined
+            ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+            : 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300';
+          return `<td class="px-3.5 py-2.5 whitespace-nowrap"><span class="inline-flex px-2 py-0.5 rounded-md font-bold text-[11px] ${cls}">${escapeHtml(label)}</span></td>`;
+        }
+        if (isFlagged) {
+          return `<td class="px-3.5 py-2.5">
+            <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold text-[11px] max-w-[200px] truncate" title="${escapeHtml(label)}">
+              ${icon('alert', 'w-3 h-3')} <span class="truncate">${escapeHtml(label)}</span>
+            </span>
+          </td>`;
+        }
+        return `<td class="px-3.5 py-2.5 max-w-[200px] truncate font-medium" title="${escapeHtml(label)}">${escapeHtml(label)}</td>`;
+      }).join('');
+
       return `
         <tr class="hover:bg-slate-50/70 dark:hover:bg-neutral-900/60">
-          <td class="px-3.5 py-2.5">
+          <td class="px-3.5 py-2.5 whitespace-nowrap">
             <div class="font-bold">${escapeHtml(s.student_name)}</div>
             <div class="text-[10px] text-slate-400">${escapeHtml(s.class_name)}</div>
           </td>
-          <td class="px-3.5 py-2.5">
+          <td class="px-3.5 py-2.5 whitespace-nowrap">
             <div class="font-semibold truncate max-w-[120px] sm:max-w-none">${escapeHtml(s.caregiver_name)}</div>
             <div class="text-[10px] font-mono text-slate-400">${escapeHtml(s.caregiver_phone)}</div>
           </td>
-          <td class="px-3.5 py-2.5">
+          <td class="px-3.5 py-2.5 whitespace-nowrap">
             <div class="flex items-center gap-1">
               ${statusBadge(s.status)}
-              ${s.has_alert_flag ? `<span title="${escapeHtml(s.alert_summary)}" class="sm:hidden text-amber-500">${icon('alert', 'w-3.5 h-3.5')}</span>` : ''}
+              ${s.has_alert_flag ? `<span title="${escapeHtml(s.alert_summary)}" class="text-amber-500">${icon('alert', 'w-3.5 h-3.5')}</span>` : ''}
             </div>
             ${s.status === 'failed' && s.error_message ? `<div class="mt-0.5 text-[10px] text-rose-500 max-w-[140px] truncate" title="${escapeHtml(s.error_message)}">${escapeHtml(s.error_message)}</div>` : ''}
           </td>
-          <td class="px-3.5 py-2.5 hidden sm:table-cell">
-            ${s.has_alert_flag ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold text-[10px]">${icon('alert', 'w-3 h-3')} ${escapeHtml(s.alert_summary)}</span>` : '<span class="text-slate-300 dark:text-neutral-700">—</span>'}
-          </td>
+          ${qCells}
           <td class="px-3.5 py-2.5 text-right whitespace-nowrap">
             <div class="inline-flex items-center gap-1">
               <button type="button" data-view-sess="${escapeHtml(s.id)}" title="View Answers & Audit" aria-label="View Details"
