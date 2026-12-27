@@ -4,9 +4,9 @@
   --wa-in: #ffffff;
 }
 .dark {
-  --wa-bg: #0b141a;
-  --wa-out: #005c4b;
-  --wa-in: #202c33;
+  --wa-bg: #050505;
+  --wa-out: #064e3b;
+  --wa-in: #141414;
 }
 
 body {

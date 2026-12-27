@@ -50,7 +50,7 @@ export function showToast(message, type = 'info', durationMs = 3400) {
     success: 'bg-emerald-600 text-white border-emerald-500',
     error: 'bg-rose-600 text-white border-rose-500',
     warning: 'bg-amber-500 text-slate-950 border-amber-400',
-    info: 'bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 border-slate-700 dark:border-slate-300'
+    info: 'bg-slate-900 text-white dark:bg-neutral-100 dark:text-black border-slate-700 dark:border-neutral-300'
   };
   const el = document.createElement('div');
   el.className = `pointer-events-auto animate-modal px-3.5 py-2 rounded-xl shadow-lg border text-xs font-semibold flex items-center gap-2 ${palette[type] || palette.info}`;
@@ -67,9 +67,9 @@ function mountModal(innerHtml, onMount) {
   const root = document.getElementById('modal-root');
   if (!root) return () => {};
   const overlay = document.createElement('div');
-  overlay.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4';
+  overlay.className = 'fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4';
   overlay.innerHTML = `
-    <div class="animate-modal w-full max-w-md rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden" role="dialog" aria-modal="true">
+    <div class="animate-modal w-full max-w-md rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200 dark:border-neutral-800 shadow-2xl overflow-hidden" role="dialog" aria-modal="true">
       ${innerHtml}
     </div>
   `;
@@ -90,9 +90,9 @@ export function customAlert(title, message, tone = 'info') {
       `
         <div class="p-5">
           <h3 class="text-base font-bold ${accent}">${escapeHtml(title)}</h3>
-          <p class="mt-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 whitespace-pre-line break-words">${escapeHtml(message)}</p>
+          <p class="mt-2 text-xs sm:text-sm text-slate-600 dark:text-neutral-300 whitespace-pre-line break-words">${escapeHtml(message)}</p>
         </div>
-        <div class="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 flex justify-end">
+        <div class="px-5 py-3 bg-slate-50 dark:bg-neutral-900/80 flex justify-end">
           <button type="button" data-ok class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors">OK</button>
         </div>
       `,
@@ -114,10 +114,10 @@ export function customConfirm(title, message, confirmLabel = 'Confirm', danger =
       `
         <div class="p-5">
           <h3 class="text-base font-bold text-slate-900 dark:text-white">${escapeHtml(title)}</h3>
-          <p class="mt-2 text-xs sm:text-sm text-slate-600 dark:text-slate-300 whitespace-pre-line">${escapeHtml(message)}</p>
+          <p class="mt-2 text-xs sm:text-sm text-slate-600 dark:text-neutral-300 whitespace-pre-line">${escapeHtml(message)}</p>
         </div>
-        <div class="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 flex justify-end gap-2">
-          <button type="button" data-cancel class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold">Cancel</button>
+        <div class="px-5 py-3 bg-slate-50 dark:bg-neutral-900/80 flex justify-end gap-2">
+          <button type="button" data-cancel class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-slate-700 dark:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-semibold">Cancel</button>
           <button type="button" data-ok class="px-4 py-2 rounded-xl ${btnCls} text-xs font-bold transition-colors">${escapeHtml(confirmLabel)}</button>
         </div>
       `,
@@ -136,12 +136,12 @@ export function customPrompt(title, message, defaultValue = '', placeholder = ''
       `
         <div class="p-5">
           <h3 class="text-base font-bold text-slate-900 dark:text-white">${escapeHtml(title)}</h3>
-          ${message ? `<p class="mt-1.5 text-xs text-slate-500 dark:text-slate-400">${escapeHtml(message)}</p>` : ''}
+          ${message ? `<p class="mt-1.5 text-xs text-slate-500 dark:text-neutral-400">${escapeHtml(message)}</p>` : ''}
           <input type="text" data-input value="${escapeHtml(defaultValue)}" placeholder="${escapeHtml(placeholder)}"
-            class="mt-3 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            class="mt-3 w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-white dark:bg-black text-sm text-slate-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-emerald-500" />
         </div>
-        <div class="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 flex justify-end gap-2">
-          <button type="button" data-cancel class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs font-semibold">Cancel</button>
+        <div class="px-5 py-3 bg-slate-50 dark:bg-neutral-900/80 flex justify-end gap-2">
+          <button type="button" data-cancel class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-slate-700 dark:text-neutral-200 text-xs font-semibold">Cancel</button>
           <button type="button" data-ok class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Submit</button>
         </div>
       `,
@@ -162,17 +162,17 @@ export function openCustomModal({ id = '', title = '', bodyHtml = '', footerHtml
   if (!root) return () => {};
   const overlay = document.createElement('div');
   if (id) overlay.id = id;
-  overlay.className = 'fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto';
+  overlay.className = 'fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto';
   overlay.innerHTML = `
-    <div class="animate-modal w-full ${maxWidth} my-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden" role="dialog" aria-modal="true">
-      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+    <div class="animate-modal w-full ${maxWidth} my-auto rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200 dark:border-neutral-800 shadow-2xl overflow-hidden" role="dialog" aria-modal="true">
+      <div class="px-5 py-3.5 border-b border-slate-200 dark:border-neutral-800 flex items-center justify-between">
         <h3 class="text-sm sm:text-base font-bold text-slate-900 dark:text-white">${escapeHtml(title)}</h3>
-        <button type="button" data-close-modal aria-label="Close" class="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800">
+        <button type="button" data-close-modal aria-label="Close" class="p-1 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-neutral-200 hover:bg-slate-100 dark:hover:bg-neutral-800">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
         </button>
       </div>
       <div class="p-5 max-h-[75vh] overflow-y-auto">${bodyHtml}</div>
-      ${footerHtml ? `<div class="px-5 py-3 bg-slate-50 dark:bg-slate-800/60 border-t border-slate-200 dark:border-slate-800 flex justify-end gap-2">${footerHtml}</div>` : ''}
+      ${footerHtml ? `<div class="px-5 py-3 bg-slate-50 dark:bg-neutral-900/80 border-t border-slate-200 dark:border-neutral-800 flex justify-end gap-2">${footerHtml}</div>` : ''}
     </div>
   `;
   root.appendChild(overlay);
@@ -213,8 +213,8 @@ export function statusBadge(status) {
     read: 'bg-teal-100 text-teal-800 dark:bg-teal-900/50 dark:text-teal-300',
     delivered: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300',
     sent: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300',
-    queued: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
-    draft: 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
+    queued: 'bg-slate-100 text-slate-700 dark:bg-neutral-900 dark:text-neutral-300',
+    draft: 'bg-slate-100 text-slate-700 dark:bg-neutral-900 dark:text-neutral-300',
     superseded: 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-300'
   };
   const cls = map[status] || map.queued;

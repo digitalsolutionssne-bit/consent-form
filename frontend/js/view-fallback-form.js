@@ -26,7 +26,7 @@ export async function renderFallbackFormView(container, token) {
         <div class="p-6 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-center space-y-2">
           <div class="w-12 h-12 mx-auto rounded-full bg-emerald-100 dark:bg-emerald-900 text-emerald-600 dark:text-emerald-300 flex items-center justify-center">${icon('check', 'w-7 h-7')}</div>
           <h1 class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Consent Recorded</h1>
-          <p class="text-xs text-slate-600 dark:text-slate-300"><strong>${escapeHtml(form.title)}</strong> · ${escapeHtml(session.student_name)} (${escapeHtml(session.class_name)})</p>
+          <p class="text-xs text-slate-600 dark:text-neutral-300"><strong>${escapeHtml(form.title)}</strong> · ${escapeHtml(session.student_name)} (${escapeHtml(session.class_name)})</p>
           <span class="inline-block text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-200/70 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200">${escapeHtml(session.status)}</span>
         </div>
       </div>
@@ -53,7 +53,7 @@ export async function renderFallbackFormView(container, token) {
 
     container.innerHTML = `
       <div class="max-w-md mx-auto pt-4 space-y-3">
-        <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800">
           <div class="flex items-start justify-between gap-2">
             <div class="min-w-0">
               <h1 class="text-base font-extrabold leading-snug">${escapeHtml(form.title)}</h1>
@@ -66,12 +66,12 @@ export async function renderFallbackFormView(container, token) {
               </a>
             ` : ''}
           </div>
-          <div class="mt-3 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+          <div class="mt-3 h-1.5 rounded-full bg-slate-100 dark:bg-neutral-900 overflow-hidden">
             <div class="h-full bg-emerald-500 transition-all" style="width:${isReview ? 100 : pct}%"></div>
           </div>
         </div>
 
-        <div class="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-xs" id="fb-step-card"></div>
+        <div class="p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 shadow-xs" id="fb-step-card"></div>
       </div>
     `;
 
@@ -83,14 +83,14 @@ export async function renderFallbackFormView(container, token) {
           ${applicable.map((q, i) => {
             const a = answers[q.id];
             const val = typeof a === 'object' ? (a.label || a.value || '') : String(a ?? '—');
-            return `<div class="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-800/60 flex justify-between gap-2">
+            return `<div class="p-2.5 rounded-xl bg-slate-50 dark:bg-neutral-900/80 flex justify-between gap-2">
               <span class="text-slate-400 font-semibold">${i + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</span>
               <span class="font-bold text-right">${escapeHtml(val)}</span>
             </div>`;
           }).join('')}
         </div>
         <div class="flex gap-2">
-          <button id="fb-edit-btn" type="button" class="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold">Edit</button>
+          <button id="fb-edit-btn" type="button" class="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-bold">Edit</button>
           <button id="fb-submit-btn" type="button" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5">${icon('check', 'w-4 h-4')} Submit</button>
         </div>
       `;
@@ -117,7 +117,7 @@ export async function renderFallbackFormView(container, token) {
         <div class="space-y-2">
           ${opts.map((o) => `
             <button type="button" data-choice="${escapeHtml(o.label || o)}"
-              class="w-full text-left px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-emerald-500 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/40 text-sm font-bold flex items-center justify-between transition-colors">
+              class="w-full text-left px-4 py-3 rounded-xl border border-slate-200 dark:border-neutral-700 hover:border-emerald-500 hover:bg-emerald-50/50 dark:hover:bg-emerald-950/40 text-sm font-bold flex items-center justify-between transition-colors">
               <span>${escapeHtml(o.label || o)}</span>
               ${icon('chevRight', 'w-4 h-4 text-slate-400')}
             </button>
@@ -127,9 +127,9 @@ export async function renderFallbackFormView(container, token) {
         <div class="space-y-3">
           <input id="fb-q-input" type="${q.type === 'number' ? 'number' : q.type === 'date' ? 'date' : 'text'}" value="${escapeHtml(prevVal)}"
             placeholder="Your answer..."
-            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm" />
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm" />
           <div class="flex justify-between gap-2">
-            ${stepIdx > 0 ? `<button id="fb-back" type="button" class="p-2.5 rounded-xl border border-slate-300 dark:border-slate-700">${icon('chevLeft', 'w-4 h-4')}</button>` : '<span></span>'}
+            ${stepIdx > 0 ? `<button id="fb-back" type="button" class="p-2.5 rounded-xl border border-slate-300 dark:border-neutral-700">${icon('chevLeft', 'w-4 h-4')}</button>` : '<span></span>'}
             <button id="fb-next" type="button" class="px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1">Next ${icon('chevRight', 'w-3.5 h-3.5')}</button>
           </div>
         </div>

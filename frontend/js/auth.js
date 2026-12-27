@@ -25,7 +25,7 @@ export async function renderLoginView(container, onSuccess) {
 
   container.innerHTML = `
     <div class="max-w-sm mx-auto pt-10 sm:pt-16">
-      <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl overflow-hidden">
+      <div class="rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200 dark:border-neutral-800 shadow-xl overflow-hidden">
         <div class="px-6 py-5 bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center gap-2.5">
           <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">${icon('shield', 'w-5 h-5')}</div>
           <h1 class="text-lg font-extrabold tracking-tight truncate">${escapeHtml(appTitle)}</h1>
@@ -36,9 +36,9 @@ export async function renderLoginView(container, onSuccess) {
             <div class="space-y-2">
               <div id="gis-button-container" class="flex justify-center"></div>
               <div class="relative flex items-center py-1">
-                <div class="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+                <div class="flex-grow border-t border-slate-200 dark:border-neutral-800"></div>
                 <span class="mx-2 text-[10px] font-bold text-slate-400 uppercase">or</span>
-                <div class="flex-grow border-t border-slate-200 dark:border-slate-800"></div>
+                <div class="flex-grow border-t border-slate-200 dark:border-neutral-800"></div>
               </div>
             </div>
           ` : ''}
@@ -46,10 +46,10 @@ export async function renderLoginView(container, onSuccess) {
           <form id="login-form" class="space-y-3">
             <input id="login-email" type="email" required autocomplete="email" placeholder="Staff email"
               aria-label="Staff email"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             <input id="login-password" type="password" required autocomplete="current-password" placeholder="Password"
               aria-label="Password"
-              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             <div id="login-error" class="hidden text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 rounded-xl px-3 py-2"></div>
             <button id="login-submit" type="submit"
               class="w-full py-2.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow-xs transition-colors">

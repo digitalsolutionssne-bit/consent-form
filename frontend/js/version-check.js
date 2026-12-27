@@ -73,7 +73,7 @@ function showUpdateBanner() {
   _updateBannerShown = true;
   const banner = document.createElement('div');
   banner.id = 'appUpdateBanner';
-  banner.className = 'fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white dark:bg-emerald-100 dark:text-slate-950 px-4 py-2.5 rounded-full shadow-xl border border-slate-700 dark:border-emerald-300 flex items-center gap-3 text-xs font-bold';
+  banner.className = 'fixed bottom-16 md:bottom-5 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white dark:bg-emerald-100 dark:text-black px-4 py-2.5 rounded-full shadow-xl border border-slate-700 dark:border-emerald-300 flex items-center gap-3 text-xs font-bold';
   banner.innerHTML = `
     <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span> A newer version is live</span>
     <button type="button" id="cfReloadNowBtn" class="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition-colors">Update Now</button>

@@ -11,11 +11,11 @@ export async function renderDirectoryView(container) {
       <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">People</h1>
       <div class="flex items-center gap-1.5">
         <button id="btn-import-csv" type="button" title="Bulk CSV Import" aria-label="Import CSV"
-          class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5">
+          class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('upload', 'w-4 h-4')} <span class="hidden sm:inline">CSV</span>
         </button>
         <button id="btn-new-group" type="button" title="New Group" aria-label="New Group"
-          class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5">
+          class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('folderPlus', 'w-4 h-4')} <span class="hidden sm:inline">Group</span>
         </button>
         <button id="btn-add-student" type="button" title="Add Student" aria-label="Add Student"
@@ -28,15 +28,15 @@ export async function renderDirectoryView(container) {
     <div id="dir-summary" class="grid grid-cols-3 gap-2.5 mb-4"></div>
 
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <div class="lg:col-span-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-        <div class="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+      <div class="lg:col-span-8 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 overflow-hidden">
+        <div class="p-3 border-b border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-2">
           <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Students</span>
           <input id="dir-search" type="search" placeholder="Search..." aria-label="Search students"
-            class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs w-44 sm:w-60 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs w-44 sm:w-60 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
         </div>
         <div class="overflow-x-auto">
           <table class="w-full text-left text-xs">
-            <thead class="bg-slate-50 dark:bg-slate-800/60 text-[10px] uppercase text-slate-400">
+            <thead class="bg-slate-50 dark:bg-neutral-900/80 text-[10px] uppercase text-slate-400">
               <tr>
                 <th class="px-3.5 py-2.5 font-bold">Student</th>
                 <th class="px-3.5 py-2.5 font-bold">Class</th>
@@ -44,15 +44,15 @@ export async function renderDirectoryView(container) {
                 <th class="px-3.5 py-2.5 font-bold text-right"></th>
               </tr>
             </thead>
-            <tbody id="dir-students-tbody" class="divide-y divide-slate-100 dark:divide-slate-800">
+            <tbody id="dir-students-tbody" class="divide-y divide-slate-100 dark:divide-neutral-800">
               <tr><td colspan="4" class="px-4 py-8 text-center text-slate-400">Loading...</td></tr>
             </tbody>
           </table>
         </div>
       </div>
 
-      <div class="lg:col-span-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-        <div class="p-3 border-b border-slate-200 dark:border-slate-800">
+      <div class="lg:col-span-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 overflow-hidden">
+        <div class="p-3 border-b border-slate-200 dark:border-neutral-800">
           <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Groups</span>
         </div>
         <div id="dir-groups-list" class="p-3 space-y-2 text-xs">Loading...</div>
@@ -80,7 +80,7 @@ export async function renderDirectoryView(container) {
     ['Caregivers', AppState.directory.caregivers.length],
     ['Groups', AppState.directory.groups.length]
   ].map(([lbl, val]) => `
-    <div class="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-center">
+    <div class="p-3 rounded-xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 text-center">
       <div class="text-lg sm:text-xl font-extrabold leading-none">${val}</div>
       <div class="mt-1 text-[10px] font-bold uppercase text-slate-400">${lbl}</div>
     </div>
@@ -113,14 +113,14 @@ export async function renderDirectoryView(container) {
         <div class="space-y-3.5 text-xs">
           <div class="grid grid-cols-2 gap-2">
             <input id="stu-name" type="text" value="${escapeHtml(existingStudent?.full_name || '')}" placeholder="Student name *"
-              class="col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-semibold" />
+              class="col-span-2 px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black font-semibold" />
             <input id="stu-class" type="text" value="${escapeHtml(existingStudent?.class_name || '')}" placeholder="Class (e.g. 4B) *"
-              class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
+              class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
             <input id="stu-grade" type="text" value="${escapeHtml(existingStudent?.grade || '')}" placeholder="Level (e.g. P4)"
-              class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
+              class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
           </div>
 
-          <div class="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+          <div class="pt-2.5 border-t border-slate-200 dark:border-neutral-800 space-y-2">
             <div class="flex items-center justify-between">
               <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-400">Caregivers (WhatsApp)</span>
               <button type="button" id="btn-add-cg-row"
@@ -133,7 +133,7 @@ export async function renderDirectoryView(container) {
         </div>
       `,
       footerHtml: `
-        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold">Cancel</button>
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-semibold">Cancel</button>
         <button type="button" id="save-stu-btn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('save', 'w-3.5 h-3.5')} ${isEdit ? 'Update' : 'Save'}
         </button>
@@ -143,14 +143,14 @@ export async function renderDirectoryView(container) {
 
         function renderCgRows() {
           wrap.innerHTML = cgList.map((c, idx) => `
-            <div class="p-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5" data-cg-row="${idx}">
+            <div class="p-2.5 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5" data-cg-row="${idx}">
               <input type="text" data-cg-name="${idx}" value="${escapeHtml(c.full_name)}" placeholder="Name (e.g. Mrs. Tan)"
-                class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs" />
               <input type="tel" data-cg-phone="${idx}" value="${escapeHtml(c.phone)}" placeholder="+65 9123 4567"
-                class="sm:w-36 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono" />
+                class="sm:w-36 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-mono" />
               <div class="flex items-center gap-1.5">
                 <input type="text" data-cg-rel="${idx}" value="${escapeHtml(c.relationship)}" placeholder="Role"
-                  class="flex-1 sm:w-24 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+                  class="flex-1 sm:w-24 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs" />
                 <button type="button" data-cg-del="${idx}" title="Remove caregiver" aria-label="Remove caregiver"
                   class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 shrink-0">
                   ${icon('trash', 'w-3.5 h-3.5')}
@@ -242,9 +242,9 @@ export async function renderDirectoryView(container) {
         .map((l) => ({ ...cgById[l.caregiver_id], relationship: l.relationship }))
         .filter((c) => c && c.id);
       return `
-        <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+        <tr class="hover:bg-slate-50/70 dark:hover:bg-neutral-900/60">
           <td class="px-3.5 py-2.5 font-bold">${escapeHtml(st.full_name)}</td>
-          <td class="px-3.5 py-2.5"><span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 font-bold text-[11px]">${escapeHtml(st.class_name)}</span></td>
+          <td class="px-3.5 py-2.5"><span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-neutral-900 font-bold text-[11px]">${escapeHtml(st.class_name)}</span></td>
           <td class="px-3.5 py-2.5 space-y-0.5">
             ${cgs.map((c) => `
               <div class="flex flex-wrap items-center gap-1.5">
@@ -296,7 +296,7 @@ export async function renderDirectoryView(container) {
     wrap.innerHTML = AppState.directory.groups.map((g) => {
       const cnt = AppState.directory.groupMembers.filter((m) => m.group_id === g.id).length;
       return `
-        <div class="p-2.5 rounded-xl border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div class="p-2.5 rounded-xl border border-slate-200/80 dark:border-neutral-800 flex items-center justify-between gap-2">
           <div class="min-w-0">
             <div class="font-bold truncate">${escapeHtml(g.name)}</div>
             <div class="text-[10px] text-slate-400 uppercase">${escapeHtml(g.type)} · ${cnt}</div>
@@ -334,11 +334,11 @@ export async function renderDirectoryView(container) {
         <div class="space-y-2.5 text-xs">
           <div class="text-[11px] text-slate-400 font-mono">student_name,class,parent1,phone1,parent2,phone2</div>
           <textarea id="csv-paste" rows="6" placeholder="Alex Tan,4B,Mrs Tan,+6591234567,,&#10;Maya Tan,2A,Mrs Tan,+6591234567,,"
-            class="w-full p-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 font-mono text-xs"></textarea>
+            class="w-full p-3 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black font-mono text-xs"></textarea>
         </div>
       `,
       footerHtml: `
-        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold">Cancel</button>
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-semibold">Cancel</button>
         <button type="button" id="run-csv-import" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Import</button>
       `,
       onMount: (overlay, close) => {
@@ -364,16 +364,16 @@ export async function renderDirectoryView(container) {
       bodyHtml: `
         <div class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-2">
-            <input id="grp-name" type="text" placeholder="Group name *" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950" />
-            <select id="grp-type" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950">
+            <input id="grp-name" type="text" placeholder="Group name *" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+            <select id="grp-type" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black">
               <option value="cca">CCA</option>
               <option value="custom">Custom</option>
               <option value="class">Class</option>
             </select>
           </div>
-          <div class="max-h-44 overflow-y-auto border border-slate-200 dark:border-slate-800 rounded-xl p-2 space-y-1">
+          <div class="max-h-44 overflow-y-auto border border-slate-200 dark:border-neutral-800 rounded-xl p-2 space-y-1">
             ${AppState.directory.students.map((st) => `
-              <label class="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+              <label class="flex items-center gap-2 px-2 py-1 rounded hover:bg-slate-50 dark:hover:bg-neutral-800 cursor-pointer">
                 <input type="checkbox" name="grp-stu" value="${escapeHtml(st.id)}" class="rounded text-emerald-600" />
                 <span><strong>${escapeHtml(st.full_name)}</strong> (${escapeHtml(st.class_name)})</span>
               </label>
@@ -382,7 +382,7 @@ export async function renderDirectoryView(container) {
         </div>
       `,
       footerHtml: `
-        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold">Cancel</button>
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-semibold">Cancel</button>
         <button type="button" id="save-grp-btn" class="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Save</button>
       `,
       onMount: (overlay, close) => {

@@ -11,7 +11,7 @@ export async function renderDashboardList(container) {
       <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">Forms</h1>
       <div class="flex items-center gap-1.5">
         <a href="#/directory" title="People & Groups" aria-label="People & Groups"
-          class="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 transition-colors">
+          class="p-2 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-slate-600 dark:text-neutral-300 transition-colors">
           ${icon('users', 'w-4 h-4')}
         </a>
         <a href="#/forms/new" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors inline-flex items-center gap-1.5">
@@ -47,13 +47,13 @@ export async function renderDashboardList(container) {
   const rate = totals.dispatched ? Math.round((totals.completed / totals.dispatched) * 100) : 0;
 
   document.getElementById('dash-kpis').innerHTML = [
-    { ic: 'pdf', val: totals.forms, lbl: 'Forms', tone: 'text-slate-800 dark:text-slate-100' },
+    { ic: 'pdf', val: totals.forms, lbl: 'Forms', tone: 'text-slate-800 dark:text-neutral-100' },
     { ic: 'send', val: totals.dispatched, lbl: 'Sent', tone: 'text-sky-600 dark:text-sky-400' },
     { ic: 'check', val: `${rate}%`, lbl: 'Done', tone: 'text-emerald-600 dark:text-emerald-400' },
     { ic: 'alert', val: totals.alerts, lbl: 'Alerts', tone: 'text-amber-600 dark:text-amber-400' }
   ].map((k) => `
-    <div class="p-3 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 flex items-center gap-2.5">
-      <div class="hidden sm:flex w-8 h-8 rounded-xl bg-slate-100 dark:bg-slate-800 items-center justify-center ${k.tone}">${icon(k.ic, 'w-4 h-4')}</div>
+    <div class="p-3 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 flex items-center gap-2.5">
+      <div class="hidden sm:flex w-8 h-8 rounded-xl bg-slate-100 dark:bg-neutral-900 items-center justify-center ${k.tone}">${icon(k.ic, 'w-4 h-4')}</div>
       <div class="min-w-0">
         <div class="text-base sm:text-xl font-extrabold leading-none ${k.tone}">${k.val}</div>
         <div class="mt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">${k.lbl}</div>
@@ -64,11 +64,11 @@ export async function renderDashboardList(container) {
   const listEl = document.getElementById('dash-forms-list');
   if (AppState.forms.length === 0) {
     listEl.innerHTML = `
-      <div class="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-dashed border-slate-300 dark:border-slate-700 text-center space-y-3">
+      <div class="p-8 rounded-2xl bg-white dark:bg-neutral-950 border border-dashed border-slate-300 dark:border-neutral-700 text-center space-y-3">
         <div class="w-11 h-11 mx-auto rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">${icon('pdf', 'w-6 h-6')}</div>
         <div class="text-sm font-bold">No consent forms yet</div>
         <div class="flex justify-center gap-2">
-          <a href="#/directory" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-bold inline-flex items-center gap-1.5">${icon('users', 'w-3.5 h-3.5')} People</a>
+          <a href="#/directory" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-bold inline-flex items-center gap-1.5">${icon('users', 'w-3.5 h-3.5')} People</a>
           <a href="#/forms/new" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5">${icon('plus', 'w-3.5 h-3.5')} New Form</a>
         </div>
       </div>
@@ -82,7 +82,7 @@ export async function renderDashboardList(container) {
     const done = Number(s.completed || 0) + Number(s.declined || 0);
     const pct = total ? Math.round((done / total) * 100) : 0;
     return `
-      <div class="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 hover:border-emerald-400/70 transition-colors">
+      <div class="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 hover:border-emerald-400/70 transition-colors">
         <div class="flex items-center justify-between gap-3">
           <div class="min-w-0 flex-1">
             <div class="flex flex-wrap items-center gap-1.5">
@@ -99,10 +99,10 @@ export async function renderDashboardList(container) {
               <span class="hidden sm:inline font-mono">${escapeHtml(f.short_code)}</span>
             </div>
             <div class="mt-2.5 flex items-center gap-2.5">
-              <div class="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden max-w-sm">
+              <div class="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-neutral-900 overflow-hidden max-w-sm">
                 <div class="h-full rounded-full bg-emerald-500 transition-all" style="width:${pct}%"></div>
               </div>
-              <span class="text-[11px] font-bold text-slate-500 dark:text-slate-400 whitespace-nowrap">${done}/${total} · ${pct}%</span>
+              <span class="text-[11px] font-bold text-slate-500 dark:text-neutral-400 whitespace-nowrap">${done}/${total} · ${pct}%</span>
             </div>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
@@ -112,7 +112,7 @@ export async function renderDashboardList(container) {
               <span class="hidden sm:inline">Send</span>
             </button>
             <a href="#/forms/${encodeURIComponent(f.id)}" title="Open Analytics" aria-label="Open Analytics"
-              class="p-2.5 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
+              class="p-2.5 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
               ${icon('chart', 'w-4 h-4')}
               <span class="hidden sm:inline">View</span>
             </a>
@@ -155,7 +155,7 @@ export async function openSendFormModal(formId, onDone) {
               ${classes.map((c) => {
                 const cnt = students.filter((s) => s.class_name === c).length;
                 return `
-                  <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                  <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-neutral-800 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-neutral-800">
                     <input type="checkbox" name="send-class" value="${escapeHtml(c)}" class="rounded text-emerald-600" />
                     <span class="truncate">${escapeHtml(c)} <span class="text-slate-400">(${cnt})</span></span>
                   </label>
@@ -170,7 +170,7 @@ export async function openSendFormModal(formId, onDone) {
             <div class="text-[11px] font-bold uppercase text-slate-400 mb-1.5">Groups</div>
             <div class="grid grid-cols-2 gap-1.5 max-h-28 overflow-y-auto">
               ${groups.map((g) => `
-                <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-slate-800 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
+                <label class="flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-slate-200 dark:border-neutral-800 font-semibold cursor-pointer hover:bg-slate-50 dark:hover:bg-neutral-800">
                   <input type="checkbox" name="send-group" value="${escapeHtml(g.id)}" class="rounded text-emerald-600" />
                   <span class="truncate">${escapeHtml(g.name)}</span>
                 </label>
@@ -183,7 +183,7 @@ export async function openSendFormModal(formId, onDone) {
       </div>
     `,
     footerHtml: `
-      <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 text-xs font-semibold">Cancel</button>
+      <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-semibold">Cancel</button>
       <button type="button" id="confirm-send-btn" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">${icon('send', 'w-3.5 h-3.5')} Send</button>
     `,
     onMount: (overlay, close) => {
@@ -234,7 +234,7 @@ export async function renderFormAnalytics(container, formId) {
     <div class="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
       <div class="flex items-center gap-2 min-w-0">
         <a href="#/dashboard" title="Back to Forms" aria-label="Back to Forms"
-          class="p-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0">
+          class="p-2 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 shrink-0">
           ${icon('back', 'w-4 h-4')}
         </a>
         <div class="min-w-0">
@@ -262,11 +262,11 @@ export async function renderFormAnalytics(container, formId) {
           ${icon('bell', 'w-4 h-4')} <span class="hidden sm:inline">Remind</span>
         </button>
         <button id="btn-export-csv" type="button" title="Download CSV" aria-label="Download CSV"
-          class="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center gap-1">
+          class="p-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1">
           ${icon('download', 'w-4 h-4')} <span class="hidden md:inline">CSV</span>
         </button>
         <button id="btn-export-pdf" type="button" title="Generate Audit PDF in Google Drive" aria-label="Audit PDF"
-          class="p-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center gap-1">
+          class="p-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1">
           ${icon('pdf', 'w-4 h-4')} <span class="hidden md:inline">PDF</span>
         </button>
         ${caregiverStartLink ? `
@@ -287,7 +287,7 @@ export async function renderFormAnalytics(container, formId) {
         ['Decl/Fail', issueCount, 'text-rose-600 dark:text-rose-400'],
         ['Alerts', funnel.alerts, 'text-amber-600 dark:text-amber-400']
       ].map(([lbl, val, cls]) => `
-        <div class="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 text-center">
+        <div class="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 text-center">
           <div class="text-base sm:text-xl font-extrabold leading-none ${cls}">${val}</div>
           <div class="mt-1 text-[10px] font-bold uppercase text-slate-400 truncate">${lbl}</div>
         </div>
@@ -300,7 +300,7 @@ export async function renderFormAnalytics(container, formId) {
         ${questionStats.map((qs, i) => {
           const entries = Object.entries(qs.counts || {});
           return `
-            <div class="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
+            <div class="p-3.5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800">
               <div class="flex items-center justify-between gap-2">
                 <h3 class="text-xs font-extrabold truncate">Q${i + 1}. ${escapeHtml(qs.shortLabel)}</h3>
                 <span class="text-[10px] font-bold text-slate-400 shrink-0">${qs.totalAnswered}</span>
@@ -314,7 +314,7 @@ export async function renderFormAnalytics(container, formId) {
                         <span class="truncate">${escapeHtml(opt)}</span>
                         <span>${cnt} · ${pct}%</span>
                       </div>
-                      <div class="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div class="h-1.5 rounded-full bg-slate-100 dark:bg-neutral-900 overflow-hidden">
                         <div class="h-full bg-emerald-500 rounded-full" style="width:${pct}%"></div>
                       </div>
                     </div>
@@ -330,8 +330,8 @@ export async function renderFormAnalytics(container, formId) {
     ` : ''}
 
     <!-- Student Matrix -->
-    <div class="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 overflow-hidden">
-      <div class="p-3 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+    <div class="rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 overflow-hidden">
+      <div class="p-3 border-b border-slate-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div class="flex flex-wrap items-center gap-1 text-[11px] font-bold" id="status-filter-pills">
           ${[
             ['all', 'All'],
@@ -340,16 +340,16 @@ export async function renderFormAnalytics(container, formId) {
             ['failed', 'Failed'],
             ['alerts', 'Alerts']
           ].map(([k, lbl]) => `
-            <button type="button" data-filter="${k}" class="px-2.5 py-1 rounded-lg ${k === 'all' ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'}">${lbl}</button>
+            <button type="button" data-filter="${k}" class="px-2.5 py-1 rounded-lg ${k === 'all' ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300'}">${lbl}</button>
           `).join('')}
         </div>
         <input id="session-search" type="search" placeholder="Search..." aria-label="Search responses"
-          class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs w-full sm:w-52 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs w-full sm:w-52 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
       </div>
 
       <div class="overflow-x-auto">
         <table class="w-full text-left text-xs">
-          <thead class="bg-slate-50 dark:bg-slate-800/60 text-[10px] uppercase text-slate-400">
+          <thead class="bg-slate-50 dark:bg-neutral-900/80 text-[10px] uppercase text-slate-400">
             <tr>
               <th class="px-3.5 py-2.5 font-bold">Student</th>
               <th class="px-3.5 py-2.5 font-bold">Caregiver</th>
@@ -358,7 +358,7 @@ export async function renderFormAnalytics(container, formId) {
               <th class="px-3.5 py-2.5 font-bold text-right">Actions</th>
             </tr>
           </thead>
-          <tbody id="sessions-tbody" class="divide-y divide-slate-100 dark:divide-slate-800"></tbody>
+          <tbody id="sessions-tbody" class="divide-y divide-slate-100 dark:divide-neutral-800"></tbody>
         </table>
       </div>
     </div>
@@ -392,7 +392,7 @@ export async function renderFormAnalytics(container, formId) {
     tbody.innerHTML = filtered.map((s) => {
       const fallbackUrl = `${window.location.origin}${window.location.pathname}#/respond/${encodeURIComponent(s.fallback_token)}`;
       return `
-        <tr class="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+        <tr class="hover:bg-slate-50/70 dark:hover:bg-neutral-900/60">
           <td class="px-3.5 py-2.5">
             <div class="font-bold">${escapeHtml(s.student_name)}</div>
             <div class="text-[10px] text-slate-400">${escapeHtml(s.class_name)}</div>
@@ -409,16 +409,16 @@ export async function renderFormAnalytics(container, formId) {
             ${s.status === 'failed' && s.error_message ? `<div class="mt-0.5 text-[10px] text-rose-500 max-w-[140px] truncate" title="${escapeHtml(s.error_message)}">${escapeHtml(s.error_message)}</div>` : ''}
           </td>
           <td class="px-3.5 py-2.5 hidden sm:table-cell">
-            ${s.has_alert_flag ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold text-[10px]">${icon('alert', 'w-3 h-3')} ${escapeHtml(s.alert_summary)}</span>` : '<span class="text-slate-300 dark:text-slate-700">—</span>'}
+            ${s.has_alert_flag ? `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold text-[10px]">${icon('alert', 'w-3 h-3')} ${escapeHtml(s.alert_summary)}</span>` : '<span class="text-slate-300 dark:text-neutral-700">—</span>'}
           </td>
           <td class="px-3.5 py-2.5 text-right whitespace-nowrap">
             <div class="inline-flex items-center gap-1">
               <button type="button" data-view-sess="${escapeHtml(s.id)}" title="View Answers & Audit" aria-label="View Details"
-                class="p-1.5 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800">
+                class="p-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 text-slate-600 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-neutral-800">
                 ${icon('eye', 'w-3.5 h-3.5')}
               </button>
               <button type="button" data-copy-fb="${escapeHtml(fallbackUrl)}" title="Copy Fallback Web Link" aria-label="Copy Web Link"
-                class="p-1.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 hover:text-emerald-700">
+                class="p-1.5 rounded-lg bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 hover:text-emerald-700">
                 ${icon('link', 'w-3.5 h-3.5')}
               </button>
             </div>
@@ -441,7 +441,7 @@ export async function renderFormAnalytics(container, formId) {
         const ansRows = (form.questions || []).map((q, i) => {
           const a = sess.answers?.[q.id];
           const val = typeof a === 'object' ? (a.label || a.value || '') : (a ?? '—');
-          return `<div class="py-2 border-b border-slate-100 dark:border-slate-800 last:border-0">
+          return `<div class="py-2 border-b border-slate-100 dark:border-neutral-800 last:border-0">
             <div class="text-[11px] font-bold text-slate-400">Q${i + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</div>
             <div class="mt-0.5 text-sm font-semibold">${escapeHtml(val)}</div>
             ${a?.driveFileUrl ? `<a href="${escapeHtml(a.driveFileUrl)}" target="_blank" class="text-xs text-emerald-600 underline">View File ↗</a>` : ''}
@@ -451,7 +451,7 @@ export async function renderFormAnalytics(container, formId) {
           title: `${sess.student_name} (${sess.class_name})`,
           bodyHtml: `
             <div class="space-y-3 text-xs">
-              <div class="grid grid-cols-2 gap-2 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60">
+              <div class="grid grid-cols-2 gap-2 p-3 rounded-xl bg-slate-50 dark:bg-neutral-900/80">
                 <div><span class="text-slate-400">Caregiver</span><div class="font-bold">${escapeHtml(sess.caregiver_name)}</div></div>
                 <div><span class="text-slate-400">Phone</span><div class="font-mono font-bold">${escapeHtml(sess.caregiver_phone)}</div></div>
                 <div><span class="text-slate-400">Status</span><div class="mt-0.5">${statusBadge(sess.status)}</div></div>
@@ -474,7 +474,7 @@ export async function renderFormAnalytics(container, formId) {
     document.querySelectorAll('#status-filter-pills button').forEach((b) => {
       b.className = b === btn
         ? 'px-2.5 py-1 rounded-lg bg-emerald-600 text-white'
-        : 'px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300';
+        : 'px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300';
     });
     renderRows();
   });

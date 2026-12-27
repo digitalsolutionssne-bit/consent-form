@@ -62,7 +62,7 @@ export function renderFormBuilder(container) {
       <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">New Form</h1>
       <div class="flex items-center gap-1.5">
         <button id="btn-save-draft" type="button" title="Save Draft"
-          class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center gap-1.5">
+          class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('save', 'w-4 h-4')} <span>Draft</span>
         </button>
         <button id="btn-save-and-send" type="button" title="Save & Send via WhatsApp"
@@ -75,30 +75,30 @@ export function renderFormBuilder(container) {
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
       <!-- Left: Compact Builder -->
       <div class="lg:col-span-7 space-y-3.5">
-        <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-3">
+        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3">
           <input id="fb-title" type="text" placeholder="Form title (e.g., P4 Science Excursion) *"
-            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
             <input id="fb-sender" type="text" value="${escapeHtml(draft.sender_label)}" placeholder="Sender (e.g., Ms. Tan, 4B)" aria-label="Sender"
-              class="px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             <div class="relative">
               <input id="fb-deadline" type="date" aria-label="Deadline" title="Response deadline"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
             </div>
           </div>
 
           <!-- Compact Toggles + Attachment Chip -->
           <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
-            <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 font-bold" id="dual-toggle">
-              <button type="button" data-dual="either" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 shadow-xs text-emerald-700 dark:text-emerald-400">Either Parent</button>
+            <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="dual-toggle">
+              <button type="button" data-dual="either" class="px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400">Either Parent</button>
               <button type="button" data-dual="both" class="px-2.5 py-1 rounded-lg text-slate-500">Both</button>
             </div>
-            <div class="inline-flex rounded-xl bg-slate-100 dark:bg-slate-800 p-0.5 font-bold" id="mode-toggle">
-              <button type="button" data-mode="template_push" class="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 shadow-xs text-emerald-700 dark:text-emerald-400">WA Push</button>
+            <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="mode-toggle">
+              <button type="button" data-mode="template_push" class="px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400">WA Push</button>
               <button type="button" data-mode="caregiver_link" class="px-2.5 py-1 rounded-lg text-slate-500">WA Link</button>
             </div>
-            <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-emerald-500 cursor-pointer font-bold text-slate-600 dark:text-slate-300 transition-colors">
+            <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 hover:border-emerald-500 cursor-pointer font-bold text-slate-600 dark:text-neutral-300 transition-colors">
               ${icon('clip', 'w-3.5 h-3.5 text-emerald-600')}
               <span id="fb-file-status" class="truncate max-w-[160px]">Attach PDF / Image</span>
               <input id="fb-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp" class="hidden" />
@@ -107,7 +107,7 @@ export function renderFormBuilder(container) {
         </div>
 
         <!-- Questions -->
-        <div class="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 space-y-2.5">
+        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-2.5">
           <div class="flex items-center justify-between">
             <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Questions (1 at a time)</span>
             <button id="btn-add-q" type="button" class="px-2.5 py-1.5 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1">
@@ -120,7 +120,7 @@ export function renderFormBuilder(container) {
 
       <!-- Right: Compact WhatsApp Chat Preview -->
       <div class="lg:col-span-5 lg:sticky lg:top-16">
-        <div class="rounded-2xl overflow-hidden border border-slate-200/80 dark:border-slate-800 shadow-md bg-white dark:bg-slate-900">
+        <div class="rounded-2xl overflow-hidden border border-slate-200/80 dark:border-neutral-800 shadow-md bg-white dark:bg-neutral-950">
           <div class="px-3.5 py-2.5 bg-emerald-700 text-white flex items-center justify-between">
             <div class="flex items-center gap-2">
               <div class="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center font-extrabold text-[11px]">WA</div>
@@ -144,15 +144,15 @@ export function renderFormBuilder(container) {
       const showOpts = ['consent', 'buttons', 'list'].includes(q.type);
       const hasBranch = Boolean(q.showIf?.questionId) || q.showBranch;
       return `
-        <div class="p-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2" data-q-idx="${idx}">
+        <div class="p-3 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2" data-q-idx="${idx}">
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-2 flex-1 min-w-0">
               <span class="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-extrabold flex items-center justify-center shrink-0">${idx + 1}</span>
               <input type="text" data-q-label="${idx}" value="${escapeHtml(q.shortLabel)}" placeholder="Short label" aria-label="Question label"
-                class="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-bold" />
+                class="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-bold" />
             </div>
             <div class="flex items-center gap-1 shrink-0">
-              <select data-q-type="${idx}" aria-label="Question type" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-bold">
+              <select data-q-type="${idx}" aria-label="Question type" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-[11px] font-bold">
                 <option value="consent" ${q.type === 'consent' ? 'selected' : ''}>Consent</option>
                 <option value="buttons" ${q.type === 'buttons' ? 'selected' : ''}>Buttons</option>
                 <option value="list" ${q.type === 'list' ? 'selected' : ''}>List</option>
@@ -163,7 +163,7 @@ export function renderFormBuilder(container) {
               </select>
               ${priorQs.length ? `
                 <button type="button" data-q-branch-toggle="${idx}" title="Conditional branching" aria-label="Toggle branching"
-                  class="p-1.5 rounded-lg ${q.showIf?.questionId ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400' : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800'}">
+                  class="p-1.5 rounded-lg ${q.showIf?.questionId ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400' : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-neutral-800'}">
                   ${icon('branch', 'w-3.5 h-3.5')}
                 </button>
               ` : ''}
@@ -177,21 +177,21 @@ export function renderFormBuilder(container) {
           </div>
 
           <textarea data-q-prompt="${idx}" rows="2" placeholder="Prompt sent to caregiver..."
-            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs">${escapeHtml(q.prompt)}</textarea>
+            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs">${escapeHtml(q.prompt)}</textarea>
 
           ${showOpts ? `
             <input type="text" data-q-opts="${idx}" value="${escapeHtml((q.options || []).join(', '))}" placeholder="Options (comma-separated)"
-              class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs" />
+              class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs" />
           ` : ''}
 
           ${priorQs.length && hasBranch ? `
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
-              <select data-q-cond-id="${idx}" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px]">
+              <select data-q-cond-id="${idx}" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px]">
                 <option value="">Always show</option>
                 ${priorQs.map((pq, pIdx) => `<option value="${escapeHtml(pq.id)}" ${q.showIf?.questionId === pq.id ? 'selected' : ''}>If Q${pIdx + 1} (${escapeHtml(pq.shortLabel)}) =</option>`).join('')}
               </select>
               <input type="text" data-q-cond-val="${idx}" value="${escapeHtml(q.showIf?.equals || '')}" placeholder="Answer value (e.g. Yes)"
-                class="px-2 py-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-[11px] ${q.showIf?.questionId ? '' : 'opacity-50'}" />
+                class="px-2 py-1 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px] ${q.showIf?.questionId ? '' : 'opacity-50'}" />
             </div>
           ` : ''}
         </div>
@@ -254,9 +254,9 @@ export function renderFormBuilder(container) {
     if (previewStep === 0) {
       bubbleHtml = `
         <div class="wa-bubble-bot max-w-[92%] rounded-2xl rounded-tl-xs p-3 shadow-xs space-y-2">
-          ${draft.drive_file_name ? `<div class="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center gap-1.5 text-[11px] font-bold">${icon('pdf', 'w-3.5 h-3.5 text-teal-600')} <span class="truncate">${escapeHtml(draft.drive_file_name)}</span></div>` : ''}
+          ${draft.drive_file_name ? `<div class="p-2 rounded-xl bg-slate-100 dark:bg-neutral-900 flex items-center gap-1.5 text-[11px] font-bold">${icon('pdf', 'w-3.5 h-3.5 text-teal-600')} <span class="truncate">${escapeHtml(draft.drive_file_name)}</span></div>` : ''}
           <p class="leading-relaxed"><strong>${escapeHtml(title)}</strong><br/>From: ${escapeHtml(sender)} · For: <strong>Alex Lim</strong></p>
-          <div class="pt-2 border-t border-slate-200 dark:border-slate-700 text-center text-emerald-600 dark:text-emerald-400 font-bold">Start Form</div>
+          <div class="pt-2 border-t border-slate-200 dark:border-neutral-700 text-center text-emerald-600 dark:text-emerald-400 font-bold">Start Form</div>
         </div>
       `;
     } else if (previewStep <= draft.questions.length) {
@@ -267,8 +267,8 @@ export function renderFormBuilder(container) {
           <div class="text-[11px] text-slate-500"><strong>(${previewStep}/${draft.questions.length}) ${escapeHtml(title)}</strong> · Alex Lim</div>
           <p class="leading-relaxed">${escapeHtml(q.prompt || '(Question prompt)')}</p>
           ${['consent', 'buttons'].includes(q.type) ? `
-            <div class="pt-2 border-t border-slate-200 dark:border-slate-700 flex flex-col gap-1">
-              ${opts.slice(0, 3).map((o) => `<div class="py-1.5 text-center rounded-lg bg-slate-50 dark:bg-slate-800 text-emerald-600 dark:text-emerald-400 font-bold">${escapeHtml(o)}</div>`).join('')}
+            <div class="pt-2 border-t border-slate-200 dark:border-neutral-700 flex flex-col gap-1">
+              ${opts.slice(0, 3).map((o) => `<div class="py-1.5 text-center rounded-lg bg-slate-50 dark:bg-neutral-900 text-emerald-600 dark:text-emerald-400 font-bold">${escapeHtml(o)}</div>`).join('')}
             </div>
           ` : `<div class="text-[11px] italic text-slate-400">Caregiver replies (${escapeHtml(q.type)})</div>`}
         </div>
@@ -278,9 +278,9 @@ export function renderFormBuilder(container) {
         <div class="wa-bubble-bot max-w-[92%] rounded-2xl rounded-tl-xs p-3 shadow-xs space-y-2">
           <p class="font-bold">Review &amp; Confirm</p>
           <div class="space-y-1 text-[11px]">${draft.questions.map((q, i) => `<div>${i + 1}. <strong>${escapeHtml(q.shortLabel)}:</strong> …</div>`).join('')}</div>
-          <div class="pt-2 border-t border-slate-200 dark:border-slate-700 grid grid-cols-2 gap-1.5 text-center font-bold text-emerald-600 dark:text-emerald-400">
-            <div class="py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800">Confirm</div>
-            <div class="py-1.5 rounded-lg bg-slate-50 dark:bg-slate-800">Edit</div>
+          <div class="pt-2 border-t border-slate-200 dark:border-neutral-700 grid grid-cols-2 gap-1.5 text-center font-bold text-emerald-600 dark:text-emerald-400">
+            <div class="py-1.5 rounded-lg bg-slate-50 dark:bg-neutral-900">Confirm</div>
+            <div class="py-1.5 rounded-lg bg-slate-50 dark:bg-neutral-900">Edit</div>
           </div>
         </div>
       `;
@@ -300,7 +300,7 @@ export function renderFormBuilder(container) {
     if (!b) return;
     draft.dual_caregiver_mode = b.getAttribute('data-dual');
     document.querySelectorAll('#dual-toggle button').forEach((x) => {
-      x.className = x === b ? 'px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 shadow-xs text-emerald-700 dark:text-emerald-400' : 'px-2.5 py-1 rounded-lg text-slate-500';
+      x.className = x === b ? 'px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400' : 'px-2.5 py-1 rounded-lg text-slate-500';
     });
   });
 
@@ -309,7 +309,7 @@ export function renderFormBuilder(container) {
     if (!b) return;
     draft.dispatch_mode = b.getAttribute('data-mode');
     document.querySelectorAll('#mode-toggle button').forEach((x) => {
-      x.className = x === b ? 'px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 shadow-xs text-emerald-700 dark:text-emerald-400' : 'px-2.5 py-1 rounded-lg text-slate-500';
+      x.className = x === b ? 'px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400' : 'px-2.5 py-1 rounded-lg text-slate-500';
     });
   });
 
