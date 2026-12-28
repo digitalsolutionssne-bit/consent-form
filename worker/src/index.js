@@ -775,6 +775,14 @@ async function sendReferenceDocIfPresent(env, toPhone, form) {
   return { skipped: true };
 }
 
+async function findCompletedSiblingSession(env, formId, studentId, excludeSessionId = '') {
+  return env.DB.prepare(
+    `SELECT id, status, confirmed_at FROM sessions
+     WHERE form_id = ? AND student_id = ? AND id != ? AND status IN ('completed', 'declined')
+     LIMIT 1`
+  ).bind(formId, studentId, excludeSessionId || '').first();
+}
+
 async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst = false) {
   const session = await env.DB.prepare(
     `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
@@ -796,12 +804,23 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
     return;
   }
 
-  if (session.status === 'superseded') {
+  // Either Parent rule: if already superseded OR another caregiver completed/declined this student's form, stop cleanly
+  const siblingDone = session.status === 'superseded'
+    ? { id: 'superseded' }
+    : await findCompletedSiblingSession(env, session.form_id, session.student_id, session.id);
+  if (siblingDone) {
+    if (session.status !== 'superseded') {
+      await env.DB.prepare(
+        `UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+      ).bind(nowSec(), session.id).run();
+      await syncSessionToOutbox(env, session.id);
+    }
     await sendWhatsAppMessage(env, {
       to: caregiverPhone.replace(/^\+/, ''),
       type: 'text',
       text: { body: `ℹ️ Consent for *${session.title}* (${session.student_name}) has already been completed by another registered caregiver for this student.` }
     });
+    await promptNextQueuedFormIfAny(env, caregiverPhone);
     return;
   }
 
@@ -999,37 +1018,98 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     if (form) {
       await env.DB.prepare(`UPDATE caregivers SET opt_in_status = 'opted_in', updated_at = ? WHERE phone_e164 = ?`)
         .bind(ts, caregiverPhone).run();
-      const sess = await env.DB.prepare(
-        `SELECT id FROM sessions WHERE form_id = ? AND caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded') ORDER BY queue_rank ASC LIMIT 1`
-      ).bind(form.id, caregiverPhone).first();
-      if (sess) {
-        await startOrResumeSession(env, sess.id, caregiverPhone, true);
+      const { results: openSessions } = await env.DB.prepare(
+        `SELECT s.id, s.student_id, st.full_name AS student_name
+         FROM sessions s
+         JOIN students st ON st.id = s.student_id
+         WHERE s.form_id = ? AND s.caregiver_phone = ? AND s.status NOT IN ('completed', 'declined', 'superseded')
+         ORDER BY s.queue_rank ASC`
+      ).bind(form.id, caregiverPhone).all();
+
+      const skippedBySiblingNames = [];
+      for (const os of openSessions || []) {
+        const sibDone = await findCompletedSiblingSession(env, form.id, os.student_id, os.id);
+        if (sibDone) {
+          await env.DB.prepare(
+            `UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+          ).bind(ts, os.id).run();
+          await syncSessionToOutbox(env, os.id);
+          skippedBySiblingNames.push(os.student_name);
+          continue;
+        }
+        await startOrResumeSession(env, os.id, caregiverPhone, true);
         return;
       }
-      // If caregiver exists in directory linked to students, create sessions on the fly
+
+      // If caregiver exists in directory linked to students, create sessions on the fly ONLY for students not yet completed
       const cg = await env.DB.prepare('SELECT id FROM caregivers WHERE phone_e164 = ?').bind(caregiverPhone).first();
       if (cg) {
         const { results: linkedStudents } = await env.DB.prepare(
-          `SELECT s.id FROM students s JOIN student_caregivers sc ON sc.student_id = s.id WHERE sc.caregiver_id = ? AND s.status = 'active'`
+          `SELECT s.id, s.full_name FROM students s JOIN student_caregivers sc ON sc.student_id = s.id WHERE sc.caregiver_id = ? AND s.status = 'active'`
         ).bind(cg.id).all();
         if (linkedStudents && linkedStudents.length > 0) {
-          let firstSessId = '';
+          let createdAny = false;
+          const alreadyCompletedBySelf = [];
           for (let idx = 0; idx < linkedStudents.length; idx++) {
+            const stu = linkedStudents[idx];
+            const ownExisting = await env.DB.prepare(
+              `SELECT id, status FROM sessions WHERE form_id = ? AND student_id = ? AND caregiver_id = ?`
+            ).bind(form.id, stu.id, cg.id).first();
+            if (ownExisting) {
+              if (ownExisting.status === 'completed' || ownExisting.status === 'declined') {
+                alreadyCompletedBySelf.push(stu.full_name);
+              } else if (ownExisting.status === 'superseded' && !skippedBySiblingNames.includes(stu.full_name)) {
+                skippedBySiblingNames.push(stu.full_name);
+              }
+              continue;
+            }
+            const sibDone = await findCompletedSiblingSession(env, form.id, stu.id, '');
+            if (sibDone) {
+              if (!skippedBySiblingNames.includes(stu.full_name)) skippedBySiblingNames.push(stu.full_name);
+              continue;
+            }
             const sid = genId('ses');
-            if (!firstSessId) firstSessId = sid;
             await env.DB.prepare(
               `INSERT OR IGNORE INTO sessions (id, form_id, student_id, caregiver_id, caregiver_phone, fallback_token, status, queue_rank, current_q_idx, answers_json, window_expires_at, created_at, updated_at)
                VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, '{}', ?, ?, ?)`
-            ).bind(sid, form.id, linkedStudents[idx].id, cg.id, caregiverPhone, genId('fb'), idx, ts + 86400, ts, ts).run();
+            ).bind(sid, form.id, stu.id, cg.id, caregiverPhone, genId('fb') + genShortCode(), idx, ts + 86400, ts, ts).run();
+            await syncSessionToOutbox(env, sid);
+            createdAny = true;
           }
-          const created = await env.DB.prepare(
-            `SELECT id FROM sessions WHERE form_id = ? AND caregiver_phone = ? ORDER BY queue_rank ASC LIMIT 1`
-          ).bind(form.id, caregiverPhone).first();
-          if (created) {
-            await startOrResumeSession(env, created.id, caregiverPhone, true);
+          if (createdAny) {
+            const created = await env.DB.prepare(
+              `SELECT id FROM sessions WHERE form_id = ? AND caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded') ORDER BY queue_rank ASC LIMIT 1`
+            ).bind(form.id, caregiverPhone).first();
+            if (created) {
+              await startOrResumeSession(env, created.id, caregiverPhone, true);
+              return;
+            }
+          }
+          if (skippedBySiblingNames.length > 0) {
+            await sendWhatsAppMessage(env, {
+              to: caregiverPhone.replace(/^\+/, ''),
+              type: 'text',
+              text: { body: `ℹ️ Consent for *${form.title}* (${skippedBySiblingNames.join(', ')}) has already been completed by another registered caregiver.` }
+            });
+            return;
+          }
+          if (alreadyCompletedBySelf.length > 0) {
+            await sendWhatsAppMessage(env, {
+              to: caregiverPhone.replace(/^\+/, ''),
+              type: 'text',
+              text: { body: `✅ Your response for *${form.title}* (${alreadyCompletedBySelf.join(', ')}) has already been submitted.` }
+            });
             return;
           }
         }
+      }
+      if (skippedBySiblingNames.length > 0) {
+        await sendWhatsAppMessage(env, {
+          to: caregiverPhone.replace(/^\+/, ''),
+          type: 'text',
+          text: { body: `ℹ️ Consent for *${form.title}* (${skippedBySiblingNames.join(', ')}) has already been completed by another registered caregiver.` }
+        });
+        return;
       }
     }
   }
@@ -1044,8 +1124,16 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
 
   if (buttonPayload.startsWith('cmd:edit:')) {
     const sid = buttonPayload.slice('cmd:edit:'.length);
-    await env.DB.prepare(`UPDATE sessions SET current_q_idx = 0, answers_json = '{}', status = 'in_progress', updated_at = ? WHERE id = ? AND caregiver_phone = ?`)
-      .bind(ts, sid, caregiverPhone).run();
+    const sRow = await env.DB.prepare('SELECT id, form_id, student_id, status FROM sessions WHERE id = ? AND caregiver_phone = ?').bind(sid, caregiverPhone).first();
+    if (sRow && !['completed', 'declined', 'superseded'].includes(sRow.status)) {
+      const sibDone = await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id);
+      if (!sibDone) {
+        await env.DB.prepare(
+          `UPDATE sessions SET current_q_idx = 0, answers_json = '{}', status = 'in_progress', updated_at = ?
+           WHERE id = ? AND caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+        ).bind(ts, sid, caregiverPhone).run();
+      }
+    }
     await startOrResumeSession(env, sid, caregiverPhone, false);
     return;
   }
@@ -1265,10 +1353,39 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
      FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
      WHERE s.id = ?`
   ).bind(sessionId).first();
-  if (!session) return;
+  if (!session) return { ok: false, reason: 'not_found' };
 
   if (session.status === 'completed' || session.status === 'declined') {
-    return;
+    if (caregiverPhone) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: `✅ Your response for *${session.title}* (${session.student_name}) was already submitted.` }
+      });
+    }
+    return { ok: false, reason: 'already_submitted' };
+  }
+
+  // Edge Case #1 Guard: Reject superseded sessions AND check for simultaneous confirm race from another caregiver
+  const siblingDone = session.status === 'superseded'
+    ? { id: 'superseded' }
+    : await findCompletedSiblingSession(env, session.form_id, session.student_id, session.id);
+  if (siblingDone) {
+    if (session.status !== 'superseded') {
+      await env.DB.prepare(
+        `UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+      ).bind(ts, sessionId).run();
+      await syncSessionToOutbox(env, session.id);
+    }
+    if (caregiverPhone) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: `ℹ️ Consent for *${session.title}* (${session.student_name}) has already been completed by another registered caregiver for this student.` }
+      });
+      await promptNextQueuedFormIfAny(env, caregiverPhone);
+    }
+    return { ok: false, reason: 'superseded' };
   }
 
   const questions = safeJsonParse(session.questions_json, []);
@@ -1276,11 +1393,15 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
   const evalRes = evaluateConsentAndAlerts(questions, answers);
   const finalStatus = evalRes.consentOutcome === 'declined' ? 'declined' : 'completed';
 
-  await env.DB.prepare(
+  const upd = await env.DB.prepare(
     `UPDATE sessions
      SET answers_json = ?, status = ?, consent_outcome = ?, has_alert_flag = ?, alert_summary = ?, error_code = '', error_message = '', confirmed_at = ?, last_wamid = ?, updated_at = ?
-     WHERE id = ?`
+     WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
   ).bind(JSON.stringify(answers), finalStatus, evalRes.consentOutcome, evalRes.hasAlertFlag, evalRes.alertSummary, ts, wamid || session.last_wamid || '', ts, sessionId).run();
+
+  if (!upd.meta?.changes) {
+    return { ok: false, reason: 'race_lost' };
+  }
 
   await recordAuditEvent(env, {
     wamid: wamid || '',
@@ -1293,15 +1414,13 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
     file_sha256: session.file_sha256 || ''
   });
 
-  // Apply dual-caregiver 'either' rule: mark sibling caregiver's pending session as superseded
-  if (session.dual_caregiver_mode === 'either') {
-    const { results: others } = await env.DB.prepare(
-      `SELECT id FROM sessions WHERE form_id = ? AND student_id = ? AND id != ? AND status NOT IN ('completed', 'declined', 'superseded')`
-    ).bind(session.form_id, session.student_id, session.id).all();
-    for (const o of others || []) {
-      await env.DB.prepare(`UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ?`).bind(ts, o.id).run();
-      await syncSessionToOutbox(env, o.id);
-    }
+  // Always enforce Either Parent rule: supersede all other caregivers' open sessions for this student
+  const { results: others } = await env.DB.prepare(
+    `SELECT id FROM sessions WHERE form_id = ? AND student_id = ? AND id != ? AND status NOT IN ('completed', 'declined', 'superseded')`
+  ).bind(session.form_id, session.student_id, session.id).all();
+  for (const o of others || []) {
+    await env.DB.prepare(`UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`).bind(ts, o.id).run();
+    await syncSessionToOutbox(env, o.id);
   }
 
   await syncSessionToOutbox(env, session.id);
@@ -1316,6 +1435,7 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
     });
     await promptNextQueuedFormIfAny(env, caregiverPhone);
   }
+  return { ok: true, status: finalStatus };
 }
 
 async function downloadMetaMediaToDrive(env, mediaId, formId, studentId, fileName) {
@@ -2025,7 +2145,7 @@ function parseTargetConfig(raw) {
     ).bind(
       id, shortCode, title, String(body.description || ''), senderLabel, ownerId,
       body.deadline_at ? Number(body.deadline_at) : null,
-      body.dual_caregiver_mode === 'both' ? 'both' : 'either',
+      'either',
       body.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
       String(body.drive_file_id || ''), String(body.drive_file_url || ''), String(body.drive_file_name || ''),
       String(body.drive_file_mime || ''), String(body.file_sha256 || ''),
@@ -2050,7 +2170,7 @@ function parseTargetConfig(raw) {
       sender_label: senderLabel,
       created_by: user.email,
       deadline_utc: isoFromSec(body.deadline_at),
-      dual_caregiver_mode: body.dual_caregiver_mode === 'both' ? 'both' : 'either',
+      dual_caregiver_mode: 'either',
       dispatch_mode: body.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
       drive_file_name: String(body.drive_file_name || ''),
       drive_file_url: String(body.drive_file_url || ''),
@@ -2153,6 +2273,12 @@ function parseTargetConfig(raw) {
     for (const sid of studentIds) {
       const stu = activeById.get(sid);
       if (!stu) continue;
+      // Either Parent rule: skip creating/retrying sessions if another caregiver already completed this student's form
+      const stuAlreadyDone = await findCompletedSiblingSession(env, formId, sid, '');
+      if (stuAlreadyDone) {
+        skippedAlreadySent++;
+        continue;
+      }
       const { results: cgs } = await env.DB.prepare(
         `SELECT cg.*, sc.is_primary FROM caregivers cg
          JOIN student_caregivers sc ON sc.caregiver_id = cg.id
@@ -2293,6 +2419,14 @@ function parseTargetConfig(raw) {
     for (const s of failedSessions) {
       if (s.opt_in_status === 'opted_out') {
         skippedOptedOut++;
+        continue;
+      }
+      const sibDone = await findCompletedSiblingSession(env, formId, s.student_id, s.id);
+      if (sibDone) {
+        await env.DB.prepare(
+          `UPDATE sessions SET status = 'superseded', error_code = '', error_message = '', updated_at = ? WHERE id = ?`
+        ).bind(ts, s.id).run();
+        await syncSessionToOutbox(env, s.id);
         continue;
       }
 
@@ -2718,11 +2852,20 @@ async function handlePublicFallbackForm(request, env, method, token) {
   if (!session) return jsonResp({ ok: false, error: 'Invalid or expired consent link' }, 404, request, env);
 
   if (method === 'GET') {
+    let effectiveStatus = session.status;
+    if (!['completed', 'declined', 'superseded'].includes(session.status)) {
+      const sibDone = await findCompletedSiblingSession(env, session.form_id, session.student_id, session.id);
+      if (sibDone) {
+        effectiveStatus = 'superseded';
+        await env.DB.prepare(`UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`).bind(nowSec(), session.id).run();
+        await syncSessionToOutbox(env, session.id);
+      }
+    }
     return jsonResp({
       ok: true,
       session: {
         id: session.id,
-        status: session.status,
+        status: effectiveStatus,
         student_name: session.student_name,
         class_name: session.class_name,
         caregiver_name: session.caregiver_name,
@@ -2745,12 +2888,21 @@ async function handlePublicFallbackForm(request, env, method, token) {
     if (session.status === 'completed' || session.status === 'declined' || session.status === 'superseded') {
       return jsonResp({ ok: false, error: 'This consent form has already been submitted.' }, 409, request, env);
     }
+    const sibDone = await findCompletedSiblingSession(env, session.form_id, session.student_id, session.id);
+    if (sibDone) {
+      await env.DB.prepare(`UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`).bind(nowSec(), session.id).run();
+      await syncSessionToOutbox(env, session.id);
+      return jsonResp({ ok: false, error: 'Consent for this student has already been completed by another registered caregiver.' }, 409, request, env);
+    }
     const body = await request.json().catch(() => ({}));
     const answers = body.answers && typeof body.answers === 'object' ? body.answers : {};
-    await env.DB.prepare(`UPDATE sessions SET answers_json = ?, status = 'awaiting_confirmation', updated_at = ? WHERE id = ?`)
+    await env.DB.prepare(`UPDATE sessions SET answers_json = ?, status = 'awaiting_confirmation', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`)
       .bind(JSON.stringify(answers), nowSec(), session.id).run();
-    await finalizeSession(env, session.id, '', `web:${token}`);
-    return jsonResp({ ok: true, status: 'completed' }, 200, request, env);
+    const fin = await finalizeSession(env, session.id, '', `web:${token}`);
+    if (!fin?.ok) {
+      return jsonResp({ ok: false, error: fin?.reason === 'superseded' ? 'Consent for this student has already been completed by another registered caregiver.' : 'This consent form has already been submitted.' }, 409, request, env);
+    }
+    return jsonResp({ ok: true, status: fin.status || 'completed' }, 200, request, env);
   }
 
   return jsonResp({ ok: false, error: 'Method not allowed' }, 405, request, env);

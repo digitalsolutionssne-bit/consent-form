@@ -76,7 +76,7 @@ export async function renderFormBuilder(container, editFormId = null) {
         sender_label: existingForm.sender_label || '',
         description: existingForm.description || '',
         deadline_date: formatSgtDateInput(existingForm.deadline_at),
-        dual_caregiver_mode: existingForm.dual_caregiver_mode === 'both' ? 'both' : 'either',
+        dual_caregiver_mode: 'either',
         dispatch_mode: existingForm.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
         drive_file_id: existingForm.drive_file_id || '',
         drive_file_url: existingForm.drive_file_url || '',
@@ -206,10 +206,6 @@ export async function renderFormBuilder(container, editFormId = null) {
 
           <!-- Compact Toggles + Attachment Chip -->
           <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
-            <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="dual-toggle">
-              <button type="button" data-dual="either" class="${draft.dual_caregiver_mode === 'either' ? activeToggleCls : idleToggleCls}">Either Parent</button>
-              <button type="button" data-dual="both" class="${draft.dual_caregiver_mode === 'both' ? activeToggleCls : idleToggleCls}">Both</button>
-            </div>
             <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="mode-toggle">
               <button type="button" data-mode="caregiver_link" title="100% Free — Caregivers start via shared WhatsApp link (no Meta template fees)" class="${draft.dispatch_mode === 'caregiver_link' ? activeToggleCls : idleToggleCls}">WA Link (Free)</button>
               <button type="button" data-mode="template_push" title="Paid Meta Utility template push — requires Meta billing &amp; approved templates" class="${draft.dispatch_mode === 'template_push' ? activeToggleCls : idleToggleCls}">WA Push</button>
@@ -616,15 +612,6 @@ export async function renderFormBuilder(container, editFormId = null) {
   document.getElementById('fb-deadline')?.addEventListener('change', (e) => { draft.deadline_date = e.target.value; renderPreview(); });
   document.getElementById('prev-step-btn')?.addEventListener('click', () => { previewStep = Math.max(0, previewStep - 1); renderPreview(); });
   document.getElementById('next-step-btn')?.addEventListener('click', () => { previewStep = Math.min(draft.questions.length + 1, previewStep + 1); renderPreview(); });
-
-  document.getElementById('dual-toggle')?.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-dual]');
-    if (!b) return;
-    draft.dual_caregiver_mode = b.getAttribute('data-dual');
-    document.querySelectorAll('#dual-toggle button').forEach((x) => {
-      x.className = x === b ? activeToggleCls : idleToggleCls;
-    });
-  });
 
   document.getElementById('mode-toggle')?.addEventListener('click', (e) => {
     const b = e.target.closest('[data-mode]');
