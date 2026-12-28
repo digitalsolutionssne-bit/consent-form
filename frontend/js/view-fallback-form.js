@@ -78,18 +78,42 @@ export async function renderFallbackFormView(container, token) {
 
     const card = document.getElementById('fb-step-card');
     if (isReview) {
+      const allQs = form.questions || [];
+      const applicableIds = new Set(applicable.map((q) => q.id));
+      let hasSkipped = false;
+      const summaryRows = allQs.map((q, i) => {
+        const a = answers[q.id];
+        const isSkipped = !applicableIds.has(q.id) || a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
+        if (isSkipped) {
+          hasSkipped = true;
+          return `
+            <div class="p-2.5 rounded-xl bg-slate-50/40 dark:bg-black/40 border border-dashed border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-2 opacity-75">
+              <span class="text-slate-400 italic font-medium flex items-center gap-1.5">
+                <span class="w-4 h-4 rounded-full bg-slate-200 dark:bg-neutral-800 text-slate-500 dark:text-neutral-400 text-[10px] font-bold flex items-center justify-center shrink-0">–</span>
+                <span>${i + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</span>
+              </span>
+              <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-neutral-900 text-slate-400 dark:text-neutral-500 text-[10px] font-bold uppercase shrink-0" title="Skipped based on previous answers">NA · Skipped</span>
+            </div>
+          `;
+        }
+        const val = typeof a === 'object' ? (a.label || a.value || '') : String(a);
+        return `
+          <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-neutral-900/80 border border-emerald-200/70 dark:border-emerald-900/60 flex items-center justify-between gap-2">
+            <span class="text-slate-600 dark:text-neutral-300 font-semibold flex items-center gap-1.5">
+              <span class="text-emerald-600 dark:text-emerald-400 shrink-0">${icon('check', 'w-4 h-4')}</span>
+              <span>${i + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</span>
+            </span>
+            <span class="font-bold text-right text-slate-900 dark:text-white">${escapeHtml(val)}</span>
+          </div>
+        `;
+      }).join('');
+
       card.innerHTML = `
-        <h2 class="text-sm font-extrabold mb-3">Confirm Answers</h2>
-        <div class="space-y-2 text-xs mb-4">
-          ${applicable.map((q, i) => {
-            const a = answers[q.id];
-            const val = typeof a === 'object' ? (a.label || a.value || '') : String(a ?? '—');
-            return `<div class="p-2.5 rounded-xl bg-slate-50 dark:bg-neutral-900/80 flex justify-between gap-2">
-              <span class="text-slate-400 font-semibold">${i + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</span>
-              <span class="font-bold text-right">${escapeHtml(val)}</span>
-            </div>`;
-          }).join('')}
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <h2 class="text-sm font-extrabold">Confirm Answers (${allQs.length}/${allQs.length})</h2>
+          ${hasSkipped ? `<span class="text-[10px] font-semibold text-slate-400">NA = skipped by flow</span>` : ''}
         </div>
+        <div class="space-y-2 text-xs mb-4">${summaryRows}</div>
         <div class="flex gap-2">
           <button id="fb-edit-btn" type="button" class="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-bold">Edit</button>
           <button id="fb-submit-btn" type="button" class="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5">${icon('check', 'w-4 h-4')} Submit</button>
@@ -99,7 +123,13 @@ export async function renderFallbackFormView(container, token) {
       card.querySelector('#fb-submit-btn')?.addEventListener('click', async () => {
         const btn = card.querySelector('#fb-submit-btn');
         btn.disabled = true; btn.textContent = 'Submitting...';
-        const r = await apiRequest(`/api/public/respond/${encodeURIComponent(token)}`, { method: 'POST', body: { answers } });
+        const payloadAnswers = {};
+        for (const q of allQs) {
+          const a = answers[q.id];
+          const isSkipped = !applicableIds.has(q.id) || a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
+          payloadAnswers[q.id] = isSkipped ? { label: 'NA', value: 'NA', skipped: true } : a;
+        }
+        const r = await apiRequest(`/api/public/respond/${encodeURIComponent(token)}`, { method: 'POST', body: { answers: payloadAnswers } });
         if (r.ok) { showToast('Recorded!', 'success'); renderFallbackFormView(container, token); }
         else { btn.disabled = false; btn.textContent = 'Submit'; showToast(r.error || 'Failed', 'error'); }
       });

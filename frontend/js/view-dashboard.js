@@ -518,12 +518,16 @@ export async function renderFormAnalytics(container, formId) {
         if (raw === undefined || raw === null || raw === '') {
           return `<td class="px-3.5 py-2.5 text-slate-300 dark:text-neutral-700 whitespace-nowrap">—</td>`;
         }
+        const isSkipped = (typeof raw === 'object' && raw.skipped === true);
         const label = typeof raw === 'object' ? String(raw.label || raw.value || '') : String(raw);
         const fileUrl = typeof raw === 'object' ? (raw.driveFileUrl || '') : '';
         const lower = label.toLowerCase();
+        if (isSkipped || lower.trim() === 'na' || lower.trim() === 'n/a') {
+          return `<td class="px-3.5 py-2.5 whitespace-nowrap"><span title="Not applicable based on previous answers" class="inline-flex px-2 py-0.5 rounded-md bg-slate-100 dark:bg-neutral-900 text-slate-400 dark:text-neutral-500 text-[11px] font-semibold italic">NA</span></td>`;
+        }
         const isFlagged =
           (Array.isArray(q.flagOnValues) && q.flagOnValues.some((fv) => lower.includes(String(fv).toLowerCase()))) ||
-          (q.flagIfNonEmpty && label.trim() && !['none', 'no', 'nil'].includes(lower.trim()));
+          (q.flagIfNonEmpty && label.trim() && !['none', 'no', 'nil', 'na', 'n/a'].includes(lower.trim()));
 
         if (fileUrl) {
           return `<td class="px-3.5 py-2.5 whitespace-nowrap">
@@ -629,10 +633,11 @@ export async function renderFormAnalytics(container, formId) {
         if (!sess) return;
         const ansRows = (form.questions || []).map((q, i) => {
           const a = sess.answers?.[q.id];
+          const isSkipped = typeof a === 'object' && a?.skipped === true;
           const val = typeof a === 'object' ? (a.label || a.value || '') : (a ?? '—');
           return `<div class="py-2 border-b border-slate-100 dark:border-neutral-800 last:border-0">
             <div class="text-[11px] font-bold text-slate-400">Q${i + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</div>
-            <div class="mt-0.5 text-sm font-semibold">${escapeHtml(val)}</div>
+            <div class="mt-0.5 text-sm ${isSkipped ? 'text-slate-400 italic font-medium' : 'font-semibold'}">${escapeHtml(isSkipped ? 'NA (skipped)' : val)}</div>
             ${a?.driveFileUrl ? `<a href="${escapeHtml(a.driveFileUrl)}" target="_blank" class="text-xs text-emerald-600 underline">View File ↗</a>` : ''}
           </div>`;
         }).join('');

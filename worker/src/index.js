@@ -625,19 +625,44 @@ function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx,
   };
 }
 
+function fillSkippedAnswersWithNA(questions, rawAnswers) {
+  const answers = rawAnswers && typeof rawAnswers === 'object' ? { ...rawAnswers } : {};
+  const applicableIds = new Set(getApplicableQuestions(questions, answers).map((q) => q.id));
+  const filled = {};
+  for (const q of questions) {
+    const a = answers[q.id];
+    const hasAnswer = a !== undefined && a !== null && a !== '' && !(typeof a === 'object' && a.skipped);
+    if (applicableIds.has(q.id) && hasAnswer) {
+      filled[q.id] = a;
+    } else {
+      filled[q.id] = { label: 'NA', value: 'NA', skipped: true };
+    }
+  }
+  return filled;
+}
+
 function buildConfirmSummaryPayload(toPhone, form, studentName, session, questions, answers) {
   const to = toPhone.replace(/^\+/, '');
-  const applicable = getApplicableQuestions(questions, answers);
-  const lines = applicable.map((q, i) => {
+  const applicableIds = new Set(getApplicableQuestions(questions, answers).map((q) => q.id));
+  let hasSkipped = false;
+  const lines = questions.map((q, i) => {
     const a = answers[q.id];
-    const valStr = typeof a === 'object' ? (a.label || a.fileName || a.text || '') : String(a ?? '—');
-    return `${i + 1}. *${q.shortLabel || q.prompt.slice(0, 40)}:* ${valStr}`;
+    const isSkipped = !applicableIds.has(q.id) || a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
+    const label = q.shortLabel || q.prompt.slice(0, 36);
+    if (isSkipped) {
+      hasSkipped = true;
+      return `➖ _${i + 1}. ${label}: NA (skipped)_`;
+    }
+    const valStr = typeof a === 'object' ? (a.label || a.fileName || a.text || '') : String(a);
+    return `✅ ${i + 1}. *${label}:* ${valStr}`;
   });
+  const legend = hasSkipped ? `\n\n_✅ Answered • ➖ NA (not applicable based on your answers)_` : '';
   const bodyText =
-    `📋 *Please Review Your Consent*\n` +
+    `📋 *Please Review Your Consent (${questions.length}/${questions.length})*\n` +
     `*${form.title}* (${form.sender_label})\n` +
     `Student: *${studentName}*\n\n` +
     lines.join('\n') +
+    legend +
     `\n\nTap *Confirm & Submit* to record your official response.`;
 
   return {
@@ -662,20 +687,22 @@ function evaluateConsentAndAlerts(questions, answers) {
   for (const q of questions) {
     const raw = answers[q.id];
     if (raw === undefined || raw === null) continue;
+    if (typeof raw === 'object' && raw.skipped) continue;
     const val = typeof raw === 'object' ? String(raw.label || raw.value || '') : String(raw);
+    const lowerTrim = val.trim().toLowerCase();
+    if (!lowerTrim || lowerTrim === 'na' || lowerTrim === 'n/a') continue;
     if (q.type === 'consent') {
-      const lower = val.toLowerCase();
-      if (lower.includes('no') || lower.includes('decline') || lower.includes('do not')) {
+      if (lowerTrim.includes('no') || lowerTrim.includes('decline') || lowerTrim.includes('do not')) {
         consentOutcome = 'declined';
-      } else if (lower.includes('yes') || lower.includes('consent') || lower.includes('agree')) {
+      } else if (lowerTrim.includes('yes') || lowerTrim.includes('consent') || lowerTrim.includes('agree')) {
         consentOutcome = 'consented';
       }
     }
     if (q.flagOnValues && Array.isArray(q.flagOnValues)) {
-      if (q.flagOnValues.some((fv) => val.toLowerCase().includes(String(fv).toLowerCase()))) {
+      if (q.flagOnValues.some((fv) => lowerTrim.includes(String(fv).toLowerCase()))) {
         alertParts.push(`${q.shortLabel || q.id}: ${val}`);
       }
-    } else if (q.flagIfNonEmpty && val.trim() && val.trim().toLowerCase() !== 'none' && val.trim().toLowerCase() !== 'no' && val.trim().toLowerCase() !== 'nil') {
+    } else if (q.flagIfNonEmpty && !['none', 'no', 'nil', 'na', 'n/a'].includes(lowerTrim)) {
       alertParts.push(`${q.shortLabel || q.id}: ${val.trim()}`);
     }
   }
@@ -1225,10 +1252,11 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     ).bind(JSON.stringify(answers), nextIdx, wamid, ts, activeSession.id).run();
     await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, nextIdx, nextApplicable, questions.length));
   } else {
+    const filledAnswers = fillSkippedAnswersWithNA(questions, answers);
     await env.DB.prepare(
       `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'awaiting_confirmation', last_wamid = ?, updated_at = ? WHERE id = ?`
-    ).bind(JSON.stringify(answers), nextIdx, wamid, ts, activeSession.id).run();
-    await sendWhatsAppMessage(env, buildConfirmSummaryPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, questions, answers));
+    ).bind(JSON.stringify(filledAnswers), nextIdx, wamid, ts, activeSession.id).run();
+    await sendWhatsAppMessage(env, buildConfirmSummaryPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, questions, filledAnswers));
   }
 
   await syncSessionToOutbox(env, activeSession.id);
@@ -1248,15 +1276,15 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
   }
 
   const questions = safeJsonParse(session.questions_json, []);
-  const answers = safeJsonParse(session.answers_json, {});
+  const answers = fillSkippedAnswersWithNA(questions, safeJsonParse(session.answers_json, {}));
   const evalRes = evaluateConsentAndAlerts(questions, answers);
   const finalStatus = evalRes.consentOutcome === 'declined' ? 'declined' : 'completed';
 
   await env.DB.prepare(
     `UPDATE sessions
-     SET status = ?, consent_outcome = ?, has_alert_flag = ?, alert_summary = ?, error_code = '', error_message = '', confirmed_at = ?, last_wamid = ?, updated_at = ?
+     SET answers_json = ?, status = ?, consent_outcome = ?, has_alert_flag = ?, alert_summary = ?, error_code = '', error_message = '', confirmed_at = ?, last_wamid = ?, updated_at = ?
      WHERE id = ?`
-  ).bind(finalStatus, evalRes.consentOutcome, evalRes.hasAlertFlag, evalRes.alertSummary, ts, wamid || session.last_wamid || '', ts, sessionId).run();
+  ).bind(JSON.stringify(answers), finalStatus, evalRes.consentOutcome, evalRes.hasAlertFlag, evalRes.alertSummary, ts, wamid || session.last_wamid || '', ts, sessionId).run();
 
   await recordAuditEvent(env, {
     wamid: wamid || '',
@@ -2424,8 +2452,10 @@ function parseTargetConfig(raw) {
       const ans = safeJsonParse(s.answers_json, {});
       for (const [qid, valObj] of Object.entries(ans)) {
         if (!questionStats[qid]) continue;
-        questionStats[qid].totalAnswered++;
+        if (valObj && typeof valObj === 'object' && valObj.skipped) continue;
         const lbl = typeof valObj === 'object' ? String(valObj.label || valObj.value || '') : String(valObj);
+        if (!lbl.trim() || lbl.trim().toUpperCase() === 'NA') continue;
+        questionStats[qid].totalAnswered++;
         if (['buttons', 'consent', 'list'].includes(questionStats[qid].type)) {
           questionStats[qid].counts[lbl] = (questionStats[qid].counts[lbl] || 0) + 1;
         }
