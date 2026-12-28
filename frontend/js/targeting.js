@@ -212,7 +212,7 @@ export function buildDirectoryIndex(directory) {
   };
 }
 
-export function evaluateTargeting(config, index, existingSentStudentIds = new Set()) {
+export function evaluateTargeting(config, index, existingSentStudentIds = new Set(), existingFailedStudentIds = new Set()) {
   const cfg = normalizeTargetConfig(config);
   const includedIds = new Set();
 
@@ -257,10 +257,12 @@ export function evaluateTargeting(config, index, existingSentStudentIds = new Se
   const finalStudents = [];
   const excludedStudents = [];
   const newStudents = [];
+  const failedRetryStudents = [];
   const alreadySentStudents = [];
   const noCaregiverStudents = [];
   let finalCaregiverCount = 0;
   let newCaregiverCount = 0;
+  let failedRetryCaregiverCount = 0;
 
   for (const s of index.students) {
     if (!includedIds.has(s.id)) continue;
@@ -274,6 +276,9 @@ export function evaluateTargeting(config, index, existingSentStudentIds = new Se
     if (cgCount === 0) noCaregiverStudents.push(s);
     if (existingSentStudentIds.has(s.id)) {
       alreadySentStudents.push(s);
+    } else if (existingFailedStudentIds.has(s.id)) {
+      failedRetryStudents.push(s);
+      failedRetryCaregiverCount += cgCount;
     } else {
       newStudents.push(s);
       newCaregiverCount += cgCount;
@@ -304,10 +309,14 @@ export function evaluateTargeting(config, index, existingSentStudentIds = new Se
     excludedReasons,
     finalStudents,
     newStudents,
+    failedRetryStudents,
     alreadySentStudents,
     noCaregiverStudents,
     finalCaregiverCount,
     newCaregiverCount,
+    failedRetryCaregiverCount,
+    dispatchableCount: newStudents.length + failedRetryStudents.length,
+    dispatchableCaregiverCount: newCaregiverCount + failedRetryCaregiverCount,
     conflicts,
     isEmptyInclusion: includedIds.size === 0,
     isAllExcluded: includedIds.size > 0 && finalStudents.length === 0
@@ -341,7 +350,7 @@ export function summarizeTargetConfig(config, index) {
   };
 }
 
-export function mountTargetingWidget(containerEl, { directory, initialConfig, existingSentStudentIds = new Set(), onChange }) {
+export function mountTargetingWidget(containerEl, { directory, initialConfig, existingSentStudentIds = new Set(), existingFailedStudentIds = new Set(), onChange }) {
   const index = buildDirectoryIndex(directory);
   const state = normalizeTargetConfig(initialConfig);
   let searchQuery = '';
@@ -349,7 +358,7 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
   let excludeBucketTab = 'class';
 
   function emitChange() {
-    const evalRes = evaluateTargeting(state, index, existingSentStudentIds);
+    const evalRes = evaluateTargeting(state, index, existingSentStudentIds, existingFailedStudentIds);
     if (typeof onChange === 'function') onChange(evalRes);
     return evalRes;
   }
@@ -695,10 +704,10 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
               </div>
             ` : ''}
 
-            ${existingSentStudentIds.size > 0 && ev.finalStudents.length > 0 ? `
+            ${(existingSentStudentIds.size > 0 || existingFailedStudentIds.size > 0) && ev.finalStudents.length > 0 ? `
               <div class="p-2.5 rounded-xl bg-sky-50 dark:bg-sky-950/40 border border-sky-200 dark:border-sky-800 text-sky-800 dark:text-sky-200 text-[11px] font-semibold flex items-center gap-1.5">
                 ${icon('shield', 'w-4 h-4 shrink-0')}
-                <span><strong>Duplicate Guard:</strong> ${ev.alreadySentStudents.length} already sent (auto-skipped) · <strong>${ev.newStudents.length} new student(s)</strong> (${ev.newCaregiverCount} caregiver(s)) will receive this form.</span>
+                <span><strong>Duplicate Guard:</strong> ${ev.alreadySentStudents.length} already sent (auto-skipped)${ev.failedRetryStudents.length ? ` · <strong class="text-rose-600 dark:text-rose-400">${ev.failedRetryStudents.length} failed (will retry)</strong>` : ''} · <strong>${ev.newStudents.length} new student(s)</strong> (${ev.dispatchableCaregiverCount} caregiver(s) to queue).</span>
               </div>
             ` : ''}
 
@@ -711,8 +720,8 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
                       ${ev.finalStudents.map((s) => `
                         <div class="flex items-center justify-between gap-2 py-0.5">
                           <span class="truncate"><strong>${escapeHtml(s.full_name)}</strong> <span class="text-slate-400">(${escapeHtml(s.class_name)} · ${escapeHtml(s.level)})</span></span>
-                          <span class="shrink-0 text-[10px] font-bold ${existingSentStudentIds.has(s.id) ? 'text-sky-500' : (s.activeCaregivers.length ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500')}">
-                            ${existingSentStudentIds.has(s.id) ? 'Already sent' : (s.activeCaregivers.length ? `${s.activeCaregivers.length} CG` : 'No CG')}
+                          <span class="shrink-0 text-[10px] font-bold ${existingSentStudentIds.has(s.id) ? 'text-sky-500' : (existingFailedStudentIds.has(s.id) ? 'text-rose-500' : (s.activeCaregivers.length ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'))}">
+                            ${existingSentStudentIds.has(s.id) ? 'Already sent' : (existingFailedStudentIds.has(s.id) ? 'Retry failed' : (s.activeCaregivers.length ? `${s.activeCaregivers.length} CG` : 'No CG'))}
                           </span>
                         </div>
                       `).join('')}
@@ -852,7 +861,7 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
   render();
 
   return {
-    getEvaluation: () => evaluateTargeting(state, index, existingSentStudentIds),
+    getEvaluation: () => evaluateTargeting(state, index, existingSentStudentIds, existingFailedStudentIds),
     getConfig: () => normalizeTargetConfig(state),
     getSummary: () => summarizeTargetConfig(state, index),
     index

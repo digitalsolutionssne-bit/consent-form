@@ -2057,6 +2057,7 @@ function parseTargetConfig(raw) {
       .bind(JSON.stringify(cfg), ts, formId).run();
 
     let queuedSessions = 0;
+    let retriedSessions = 0;
     let queuedMessages = 0;
     let skippedAlreadySent = 0;
     const phoneRankCounter = {};
@@ -2073,25 +2074,49 @@ function parseTargetConfig(raw) {
 
       for (const cg of cgs || []) {
         const existing = await env.DB.prepare(
-          'SELECT id FROM sessions WHERE form_id = ? AND student_id = ? AND caregiver_id = ?'
+          'SELECT id, status, window_expires_at FROM sessions WHERE form_id = ? AND student_id = ? AND caregiver_id = ?'
         ).bind(formId, sid, cg.id).first();
-        if (existing) {
+
+        if (existing && existing.status !== 'failed') {
           skippedAlreadySent++;
           continue;
         }
 
-        const rank = phoneRankCounter[cg.phone_e164] || 0;
-        phoneRankCounter[cg.phone_e164] = rank + 1;
+        let sessionId = existing ? existing.id : genId('ses');
+        if (existing && existing.status === 'failed') {
+          await env.DB.prepare(
+            `UPDATE sessions SET status = 'queued', error_code = '', error_message = '', updated_at = ? WHERE id = ?`
+          ).bind(ts, sessionId).run();
+          retriedSessions++;
+          queuedSessions++;
+        } else {
+          const rank = phoneRankCounter[cg.phone_e164] || 0;
+          phoneRankCounter[cg.phone_e164] = rank + 1;
+          const fallbackToken = genId('fb') + genShortCode();
+          await env.DB.prepare(
+            `INSERT INTO sessions (id, form_id, student_id, caregiver_id, caregiver_phone, fallback_token, status, queue_rank, current_q_idx, answers_json, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, '{}', ?, ?)`
+          ).bind(sessionId, formId, sid, cg.id, cg.phone_e164, fallbackToken, rank, ts, ts).run();
+          queuedSessions++;
+        }
 
-        const sessionId = genId('ses');
-        const fallbackToken = genId('fb') + genShortCode();
-        await env.DB.prepare(
-          `INSERT INTO sessions (id, form_id, student_id, caregiver_id, caregiver_phone, fallback_token, status, queue_rank, current_q_idx, answers_json, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, '{}', ?, ?)`
-        ).bind(sessionId, formId, sid, cg.id, cg.phone_e164, fallbackToken, rank, ts, ts).run();
-        queuedSessions++;
-
-        if (form.dispatch_mode !== 'caregiver_link') {
+        const inWindow = existing?.window_expires_at && existing.window_expires_at > ts + 300;
+        if (inWindow) {
+          const payload = {
+            to: cg.phone_e164.replace(/^\+/, ''),
+            type: 'interactive',
+            interactive: {
+              type: 'button',
+              body: { text: `📋 *${form.title}* (${form.sender_label}) for *${stu.full_name}*. Tap below to start.` },
+              action: { buttons: [{ type: 'reply', reply: { id: `cmd:start:${sessionId}`, title: 'Start Form' } }] }
+            }
+          };
+          await env.DB.prepare(
+            `INSERT INTO dispatch_queue (id, form_id, session_id, to_phone, kind, payload_json, status, attempts, created_at, updated_at)
+             VALUES (?, ?, ?, ?, 'invite', ?, 'pending', 0, ?, ?)`
+          ).bind(genId('job'), formId, sessionId, cg.phone_e164, JSON.stringify(payload), ts, ts).run();
+          queuedMessages++;
+        } else if (form.dispatch_mode !== 'caregiver_link') {
           const payload = buildInviteTemplatePayload(settings, form, stu.full_name, cg.full_name, {
             id: sessionId,
             caregiver_phone: cg.phone_e164
@@ -2110,17 +2135,19 @@ function parseTargetConfig(raw) {
     await recordAuditEvent(env, {
       form_id: formId,
       action: 'form_dispatched',
-      value_text: `By ${user.email}: included=${includedSet.size}, excluded=${excludedCount}, final=${studentIds.length}, queued=${queuedSessions}, skipped_existing=${skippedAlreadySent}`
+      value_text: `By ${user.email}: included=${includedSet.size}, excluded=${excludedCount}, final=${studentIds.length}, queued=${queuedSessions}, retried=${retriedSessions}, skipped_existing=${skippedAlreadySent}`
     });
 
-    // Opportunistically drain first micro-batch immediately in background
+    // Opportunistically drain first micro-batch immediately
     if (queuedMessages > 0 && env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN) {
-      ctx.waitUntil(drainDispatchQueue(env, 25));
+      if (queuedMessages <= 15) await drainDispatchQueue(env, 25);
+      else ctx.waitUntil(drainDispatchQueue(env, 25));
     }
 
     return jsonResp({
       ok: true,
       queuedSessions,
+      retriedSessions,
       queuedMessages,
       skippedAlreadySent,
       excludedCount,
@@ -2129,6 +2156,108 @@ function parseTargetConfig(raw) {
       caregiverStartLink: settings.wa_display_phone
         ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
         : ''
+    }, 200, request, env);
+  }
+
+  // Retry Failed Delivery Attempts (Single Session or All Failed Sessions on a Form)
+  const retryMatch = path.match(/^\/api\/forms\/([^/]+)\/retry-failed$/);
+  if (retryMatch && method === 'POST') {
+    const formId = decodeURIComponent(retryMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const singleSessionId = String(body.session_id || '').trim();
+    const settings = await getAllSettings(env);
+    const ts = nowSec();
+
+    const query = singleSessionId
+      ? `SELECT s.*, st.full_name AS student_name, cg.full_name AS caregiver_name, cg.opt_in_status
+         FROM sessions s
+         JOIN students st ON st.id = s.student_id
+         JOIN caregivers cg ON cg.id = s.caregiver_id
+         WHERE s.form_id = ? AND s.id = ? AND s.status = 'failed'`
+      : `SELECT s.*, st.full_name AS student_name, cg.full_name AS caregiver_name, cg.opt_in_status
+         FROM sessions s
+         JOIN students st ON st.id = s.student_id
+         JOIN caregivers cg ON cg.id = s.caregiver_id
+         WHERE s.form_id = ? AND s.status = 'failed'`;
+    const stmt = singleSessionId ? env.DB.prepare(query).bind(formId, singleSessionId) : env.DB.prepare(query).bind(formId);
+    const { results: failedSessions } = await stmt.all();
+
+    if (!failedSessions || failedSessions.length === 0) {
+      return jsonResp({ ok: true, retriedCount: 0, queuedMessages: 0, drainResult: null }, 200, request, env);
+    }
+
+    let retriedCount = 0;
+    let queuedMessages = 0;
+    let skippedOptedOut = 0;
+
+    for (const s of failedSessions) {
+      if (s.opt_in_status === 'opted_out') {
+        skippedOptedOut++;
+        continue;
+      }
+
+      await env.DB.prepare(
+        `UPDATE sessions SET status = 'queued', error_code = '', error_message = '', updated_at = ? WHERE id = ?`
+      ).bind(ts, s.id).run();
+      retriedCount++;
+
+      const inWindow = s.window_expires_at && s.window_expires_at > ts + 300;
+      if (inWindow) {
+        const payload = {
+          to: s.caregiver_phone.replace(/^\+/, ''),
+          type: 'interactive',
+          interactive: {
+            type: 'button',
+            body: { text: `📋 *${form.title}* (${form.sender_label}) for *${s.student_name}*. Tap below to start.` },
+            action: { buttons: [{ type: 'reply', reply: { id: `cmd:start:${s.id}`, title: 'Start Form' } }] }
+          }
+        };
+        await env.DB.prepare(
+          `INSERT INTO dispatch_queue (id, form_id, session_id, to_phone, kind, payload_json, status, attempts, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'invite', ?, 'pending', 0, ?, ?)`
+        ).bind(genId('job'), formId, s.id, s.caregiver_phone, JSON.stringify(payload), ts, ts).run();
+        queuedMessages++;
+      } else if (form.dispatch_mode !== 'caregiver_link') {
+        const payload = buildInviteTemplatePayload(settings, form, s.student_name, s.caregiver_name, s);
+        await env.DB.prepare(
+          `INSERT INTO dispatch_queue (id, form_id, session_id, to_phone, kind, payload_json, status, attempts, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'invite', ?, 'pending', 0, ?, ?)`
+        ).bind(genId('job'), formId, s.id, s.caregiver_phone, JSON.stringify(payload), ts, ts).run();
+        queuedMessages++;
+      }
+
+      await syncSessionToOutbox(env, s.id);
+    }
+
+    await recordAuditEvent(env, {
+      form_id: formId,
+      session_id: singleSessionId || '',
+      action: 'sessions_retried',
+      value_text: `By ${user.email}: retried=${retriedCount}, queued_msgs=${queuedMessages}, skipped_opted_out=${skippedOptedOut}`
+    });
+
+    let drainResult = null;
+    if (queuedMessages > 0 && env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN) {
+      if (queuedMessages <= 15) {
+        drainResult = await drainDispatchQueue(env, 25);
+      } else {
+        ctx.waitUntil(drainDispatchQueue(env, 25));
+      }
+    }
+
+    return jsonResp({
+      ok: true,
+      retriedCount,
+      queuedMessages,
+      skippedOptedOut,
+      drainResult,
+      waConfigured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN)
     }, 200, request, env);
   }
 

@@ -45,7 +45,8 @@ export async function renderFormBuilder(container, editFormId = null) {
   const answeredCountByQid = {};
   const recordedValuesByQid = {};
   const originalQuestionById = {};
-  const existingSentStudentIds = new Set(existingSessions.map((s) => s.student_id));
+  const existingSentStudentIds = new Set(existingSessions.filter((s) => s.status !== 'failed').map((s) => s.student_id));
+  const existingFailedStudentIds = new Set(existingSessions.filter((s) => s.status === 'failed' && !existingSentStudentIds.has(s.student_id)).map((s) => s.student_id));
 
   if (existingForm) {
     for (const q of existingForm.questions || []) {
@@ -268,6 +269,7 @@ export async function renderFormBuilder(container, editFormId = null) {
       directory: dirRes,
       initialConfig: draft.target_config,
       existingSentStudentIds,
+      existingFailedStudentIds,
       onChange: (ev) => {
         draft.target_config = ev.config;
       }

@@ -90,6 +90,7 @@ export async function renderDashboardList(container) {
               <a href="#/forms/${encodeURIComponent(f.id)}" class="text-sm sm:text-base font-extrabold hover:text-emerald-600 dark:hover:text-emerald-400 truncate">${escapeHtml(f.title)}</a>
               ${statusBadge(f.status)}
               ${f.drive_file_name ? `<span title="${escapeHtml(f.drive_file_name)}" class="inline-flex items-center p-1 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400">${icon('clip', 'w-3.5 h-3.5')}</span>` : ''}
+              ${Number(s.failed || 0) > 0 ? `<span title="${s.failed} failed delivery(s)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[10px] font-bold">${icon('sync', 'w-3 h-3')} ${s.failed} failed</span>` : ''}
               ${Number(s.alerts || 0) > 0 ? `<span title="${s.alerts} alert flag(s)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold">${icon('alert', 'w-3 h-3')} ${s.alerts}</span>` : ''}
             </div>
             <div class="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
@@ -145,9 +146,14 @@ export async function openSendFormModal(formId, onDone, prefillConfig = null) {
 
   const formTitle = formDash.ok ? (formDash.form?.title || 'Consent Form') : 'Consent Form';
   const initialConfig = prefillConfig || (formDash.ok ? formDash.form?.target_config : null);
+  const existingSessions = formDash.ok ? (formDash.sessions || []) : [];
   const existingSentStudentIds = new Set(
-    (formDash.ok ? (formDash.sessions || []) : []).map((s) => s.student_id)
+    existingSessions.filter((s) => s.status !== 'failed').map((s) => s.student_id)
   );
+  const existingFailedStudentIds = new Set(
+    existingSessions.filter((s) => s.status === 'failed' && !existingSentStudentIds.has(s.student_id)).map((s) => s.student_id)
+  );
+  const hasExistingHistory = existingSentStudentIds.size > 0 || existingFailedStudentIds.size > 0;
 
   openCustomModal({
     id: 'sendFormModal',
@@ -171,28 +177,35 @@ export async function openSendFormModal(formId, onDone, prefillConfig = null) {
         directory: dir,
         initialConfig,
         existingSentStudentIds,
+        existingFailedStudentIds,
         onChange: (ev) => {
           latestEval = ev;
-          const targetNew = existingSentStudentIds.size > 0 ? ev.newStudents.length : ev.finalStudents.length;
-          const targetCgs = existingSentStudentIds.size > 0 ? ev.newCaregiverCount : ev.finalCaregiverCount;
-          const blocked = ev.isEmptyInclusion || ev.isAllExcluded || targetNew === 0 || targetCgs === 0;
+          const targetCount = hasExistingHistory ? ev.dispatchableCount : ev.finalStudents.length;
+          const targetCgs = hasExistingHistory ? ev.dispatchableCaregiverCount : ev.finalCaregiverCount;
+          const blocked = ev.isEmptyInclusion || ev.isAllExcluded || targetCount === 0 || targetCgs === 0;
           btn.disabled = blocked;
           if (ev.isEmptyInclusion) lbl.textContent = 'Select Recipients';
           else if (ev.isAllExcluded) lbl.textContent = '0 Recipients (All Excluded)';
-          else if (existingSentStudentIds.size > 0 && targetNew === 0) lbl.textContent = 'All Already Sent';
+          else if (hasExistingHistory && targetCount === 0) lbl.textContent = 'All Already Sent';
           else if (targetCgs === 0) lbl.textContent = 'No Active Caregivers';
-          else lbl.textContent = existingSentStudentIds.size > 0
-            ? `Send to ${targetNew} New (${targetCgs} CG)`
-            : `Send to ${targetNew} Student${targetNew === 1 ? '' : 's'} (${targetCgs} CG)`;
+          else if (ev.failedRetryStudents.length > 0 && ev.newStudents.length === 0) {
+            lbl.textContent = `Retry ${ev.failedRetryStudents.length} Failed (${targetCgs} CG)`;
+          } else if (ev.failedRetryStudents.length > 0 && ev.newStudents.length > 0) {
+            lbl.textContent = `Send ${ev.newStudents.length} New + ${ev.failedRetryStudents.length} Retry`;
+          } else if (hasExistingHistory) {
+            lbl.textContent = `Send to ${ev.newStudents.length} New (${targetCgs} CG)`;
+          } else {
+            lbl.textContent = `Send to ${targetCount} Student${targetCount === 1 ? '' : 's'} (${targetCgs} CG)`;
+          }
         }
       });
 
       btn?.addEventListener('click', async () => {
         const ev = latestEval || widget.getEvaluation();
         const summary = widget.getSummary();
-        const targetNew = existingSentStudentIds.size > 0 ? ev.newStudents.length : ev.finalStudents.length;
-        const targetCgs = existingSentStudentIds.size > 0 ? ev.newCaregiverCount : ev.finalCaregiverCount;
-        if (ev.isEmptyInclusion || ev.isAllExcluded || targetNew === 0 || targetCgs === 0) return;
+        const targetCount = hasExistingHistory ? ev.dispatchableCount : ev.finalStudents.length;
+        const targetCgs = hasExistingHistory ? ev.dispatchableCaregiverCount : ev.finalCaregiverCount;
+        if (ev.isEmptyInclusion || ev.isAllExcluded || targetCount === 0 || targetCgs === 0) return;
 
         const lines = [
           `Form: ${formTitle}`,
@@ -200,8 +213,11 @@ export async function openSendFormModal(formId, onDone, prefillConfig = null) {
           `Exclude: ${summary.excludeText}`,
           `Final: ${ev.finalStudents.length} student(s) (${ev.excludedCount} excluded)`
         ];
-        if (existingSentStudentIds.size > 0) {
-          lines.push(`Duplicate Guard: ${ev.alreadySentStudents.length} already sent (skipped) · ${targetNew} new student(s) (${targetCgs} caregiver(s))`);
+        if (hasExistingHistory) {
+          const parts = [`${ev.alreadySentStudents.length} already sent (skipped)`];
+          if (ev.failedRetryStudents.length) parts.push(`${ev.failedRetryStudents.length} failed (will retry)`);
+          parts.push(`${ev.newStudents.length} new student(s)`);
+          lines.push(`Duplicate Guard: ${parts.join(' · ')} (${targetCgs} caregiver(s))`);
         } else {
           lines.push(`Messages to queue: ${targetCgs} caregiver(s)`);
         }
@@ -221,11 +237,14 @@ export async function openSendFormModal(formId, onDone, prefillConfig = null) {
         close();
         if (res.ok) {
           LiveSync.emit('forms', { formId });
-          const skipNote = res.skippedAlreadySent ? ` (${res.skippedAlreadySent} already sent skipped)` : '';
+          const notes = [];
+          if (res.retriedSessions) notes.push(`${res.retriedSessions} retried`);
+          if (res.skippedAlreadySent) notes.push(`${res.skippedAlreadySent} already sent skipped`);
+          const suffix = notes.length ? ` (${notes.join(', ')})` : '';
           showToast(
             res.waConfigured
-              ? `Dispatched to ${res.queuedSessions} caregiver(s)${skipNote}.`
-              : `Queued ${res.queuedSessions} session(s)${skipNote}.`,
+              ? `Dispatched to ${res.queuedSessions} caregiver(s)${suffix}.`
+              : `Queued ${res.queuedSessions} session(s)${suffix}.`,
             'success',
             4500
           );
@@ -286,6 +305,12 @@ export async function renderFormAnalytics(container, formId) {
           class="p-2 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('send', 'w-4 h-4')} <span class="hidden sm:inline">Send</span>
         </button>
+        ${funnel.failed > 0 ? `
+          <button id="btn-retry-failed" type="button" title="Retry ${funnel.failed} Failed Attempt(s)" aria-label="Retry Failed"
+            class="p-2 sm:px-3 sm:py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+            ${icon('sync', 'w-4 h-4')} <span class="hidden sm:inline">Retry (${funnel.failed})</span>
+          </button>
+        ` : ''}
         <button id="btn-remind-non" type="button" title="Remind Non-Responders" aria-label="Remind"
           class="p-2 sm:px-3 sm:py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('bell', 'w-4 h-4')} <span class="hidden sm:inline">Remind</span>
@@ -483,6 +508,12 @@ export async function renderFormAnalytics(container, formId) {
           ${qCells}
           <td class="px-3.5 py-2.5 text-right whitespace-nowrap">
             <div class="inline-flex items-center gap-1">
+              ${s.status === 'failed' ? `
+                <button type="button" data-retry-sess="${escapeHtml(s.id)}" data-retry-name="${escapeHtml(s.student_name)}" title="Retry Failed Attempt" aria-label="Retry Failed Attempt"
+                  class="p-1.5 rounded-lg bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-600 dark:text-rose-400 hover:bg-rose-100 dark:hover:bg-rose-900/60">
+                  ${icon('sync', 'w-3.5 h-3.5')}
+                </button>
+              ` : ''}
               <button type="button" data-view-sess="${escapeHtml(s.id)}" title="View Answers & Audit" aria-label="View Details"
                 class="p-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 text-slate-600 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-neutral-800">
                 ${icon('eye', 'w-3.5 h-3.5')}
@@ -496,6 +527,33 @@ export async function renderFormAnalytics(container, formId) {
         </tr>
       `;
     }).join('');
+
+    tbody.querySelectorAll('[data-retry-sess]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        const sid = b.getAttribute('data-retry-sess');
+        const stuName = b.getAttribute('data-retry-name') || 'this recipient';
+        const ok = await customConfirm('Retry Failed Delivery', `Re-queue and retry WhatsApp delivery for ${stuName}?`, 'Retry Now');
+        if (!ok) return;
+        b.disabled = true;
+        const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/retry-failed`, {
+          method: 'POST',
+          body: { session_id: sid }
+        });
+        if (r.ok) {
+          LiveSync.emit('forms', { formId });
+          const failedAgain = r.drainResult?.failed || 0;
+          if (failedAgain > 0) {
+            showToast(`Retry attempted for ${stuName} — delivery failed again (check row error).`, 'warning', 4500);
+          } else {
+            showToast(`Retried delivery for ${stuName}.`, 'success');
+          }
+          await renderFormAnalytics(container, formId);
+        } else {
+          b.disabled = false;
+          showToast(r.error || 'Retry failed', 'error');
+        }
+      });
+    });
 
     tbody.querySelectorAll('[data-copy-fb]').forEach((b) => {
       b.addEventListener('click', async () => {
@@ -555,6 +613,34 @@ export async function renderFormAnalytics(container, formId) {
   });
 
   document.getElementById('btn-send-more')?.addEventListener('click', () => openSendFormModal(formId, () => renderFormAnalytics(container, formId)));
+
+  document.getElementById('btn-retry-failed')?.addEventListener('click', async () => {
+    const ok = await customConfirm(
+      'Retry All Failed Attempts',
+      `Re-queue and retry WhatsApp delivery for all ${funnel.failed} failed recipient(s) on "${form.title}"?`,
+      `Retry ${funnel.failed} Failed`
+    );
+    if (!ok) return;
+    const btn = document.getElementById('btn-retry-failed');
+    btn.disabled = true;
+    const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/retry-failed`, { method: 'POST', body: {} });
+    if (r.ok) {
+      LiveSync.emit('forms', { formId });
+      const sentNow = r.drainResult?.sent || 0;
+      const failedAgain = r.drainResult?.failed || 0;
+      if (failedAgain > 0 && sentNow === 0) {
+        showToast(`Retried ${r.retriedCount} session(s) — ${failedAgain} failed again (hover error text on row for Meta reason).`, 'warning', 5000);
+      } else if (failedAgain > 0) {
+        showToast(`Retried ${r.retriedCount}: ${sentNow} sent, ${failedAgain} failed again.`, 'warning', 5000);
+      } else {
+        showToast(`Retried ${r.retriedCount} failed session(s) cleanly.`, 'success', 4000);
+      }
+      await renderFormAnalytics(container, formId);
+    } else {
+      btn.disabled = false;
+      showToast(r.error || 'Retry failed', 'error');
+    }
+  });
 
   document.getElementById('btn-remind-non')?.addEventListener('click', async () => {
     const ok = await customConfirm('Remind Non-Responders', 'Send a WhatsApp reminder to caregivers who have not finished yet?', 'Remind');
