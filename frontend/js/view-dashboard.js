@@ -134,6 +134,56 @@ export async function renderDashboardList(container) {
   });
 }
 
+export function openShareWaLinkModal({ title, shortCode, caregiverStartLink, summaryNote = '' }) {
+  if (!caregiverStartLink) {
+    showToast('Configure WhatsApp display phone in Settings first.', 'warning');
+    return;
+  }
+  const shareText = `Please complete the consent form "${title}" via WhatsApp by tapping this link and sending the pre-filled message:\n${caregiverStartLink}\n\n(Or message: START ${shortCode})`;
+
+  openCustomModal({
+    id: 'shareWaLinkModal',
+    title: 'Share Free WhatsApp Link',
+    maxWidth: 'max-w-lg',
+    bodyHtml: `
+      <div class="space-y-3 text-xs">
+        ${summaryNote ? `
+          <div class="p-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 font-semibold flex items-center gap-2">
+            ${icon('check', 'w-4 h-4 shrink-0')}
+            <span>${escapeHtml(summaryNote)}</span>
+          </div>
+        ` : ''}
+        <div class="text-slate-500 dark:text-neutral-400">
+          Share this <strong>$0 free</strong> link via Parents Gateway, class chat, email, or QR code. When a caregiver taps it and sends <code class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-neutral-900 font-mono font-bold text-emerald-600 dark:text-emerald-400">START ${escapeHtml(shortCode)}</code>, WhatsApp automatically delivers the reference file and questions one at a time.
+        </div>
+        <div>
+          <div class="text-[10px] font-bold uppercase text-slate-400 mb-1">Direct WhatsApp Link</div>
+          <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-neutral-800 font-mono text-[11px] break-all select-all">${escapeHtml(caregiverStartLink)}</div>
+        </div>
+        <div>
+          <div class="text-[10px] font-bold uppercase text-slate-400 mb-1">Ready-to-Paste Parent Message</div>
+          <textarea id="wa-share-msg-box" rows="4" readonly class="w-full p-2.5 rounded-xl bg-slate-50 dark:bg-black border border-slate-200 dark:border-neutral-800 text-[11px] focus:outline-none">${escapeHtml(shareText)}</textarea>
+        </div>
+      </div>
+    `,
+    footerHtml: `
+      <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-semibold">Done</button>
+      <button type="button" id="btn-copy-wa-only" class="px-3.5 py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5">${icon('link', 'w-3.5 h-3.5')} Copy Link</button>
+      <button type="button" id="btn-copy-wa-msg" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">${icon('copy', 'w-3.5 h-3.5')} Copy Message</button>
+    `,
+    onMount: (overlay) => {
+      overlay.querySelector('#btn-copy-wa-only')?.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(caregiverStartLink); showToast('WhatsApp link copied.', 'success'); }
+        catch { showToast('Select and copy the link above.', 'info'); }
+      });
+      overlay.querySelector('#btn-copy-wa-msg')?.addEventListener('click', async () => {
+        try { await navigator.clipboard.writeText(shareText); showToast('Parent message copied.', 'success'); }
+        catch { overlay.querySelector('#wa-share-msg-box')?.select(); showToast('Press Ctrl+C to copy.', 'info'); }
+      });
+    }
+  });
+}
+
 export async function openSendFormModal(formId, onDone, prefillConfig = null) {
   const [dir, formDash] = await Promise.all([
     apiRequest('/api/directory'),
@@ -241,14 +291,25 @@ export async function openSendFormModal(formId, onDone, prefillConfig = null) {
           if (res.retriedSessions) notes.push(`${res.retriedSessions} retried`);
           if (res.skippedAlreadySent) notes.push(`${res.skippedAlreadySent} already sent skipped`);
           const suffix = notes.length ? ` (${notes.join(', ')})` : '';
-          showToast(
-            res.waConfigured
-              ? `Dispatched to ${res.queuedSessions} caregiver(s)${suffix}.`
-              : `Queued ${res.queuedSessions} session(s)${suffix}.`,
-            'success',
-            4500
-          );
-          if (typeof onDone === 'function') onDone();
+          if (res.dispatchMode === 'caregiver_link' && res.caregiverStartLink) {
+            showToast(`Prepared ${res.queuedSessions} session(s) for free WA Link${suffix}.`, 'success', 4000);
+            if (typeof onDone === 'function') onDone();
+            openShareWaLinkModal({
+              title: res.formTitle || formTitle,
+              shortCode: res.shortCode || '',
+              caregiverStartLink: res.caregiverStartLink,
+              summaryNote: `${res.queuedSessions} caregiver session(s) queued ($0 Meta template fee)${suffix}.`
+            });
+          } else {
+            showToast(
+              res.waConfigured
+                ? `Dispatched to ${res.queuedSessions} caregiver(s)${suffix}.`
+                : `Queued ${res.queuedSessions} session(s)${suffix}.`,
+              'success',
+              4500
+            );
+            if (typeof onDone === 'function') onDone();
+          }
         } else {
           await customAlert('Dispatch Error', res.error || 'Failed to send form', 'error');
         }
@@ -324,9 +385,9 @@ export async function renderFormAnalytics(container, formId) {
           ${icon('pdf', 'w-4 h-4')} <span class="hidden md:inline">PDF</span>
         </button>
         ${caregiverStartLink ? `
-          <button id="btn-copy-wa-link" type="button" title="Copy Zero-Cost WhatsApp Start Link" aria-label="Copy WhatsApp Start Link"
-            class="p-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1">
-            ${icon('link', 'w-4 h-4')}
+          <button id="btn-copy-wa-link" type="button" title="Share Zero-Cost WhatsApp Start Link" aria-label="Share WhatsApp Start Link"
+            class="p-2 sm:px-3 sm:py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5">
+            ${icon('link', 'w-4 h-4')} <span class="hidden md:inline">WA Link</span>
           </button>
         ` : ''}
       </div>
@@ -643,11 +704,29 @@ export async function renderFormAnalytics(container, formId) {
   });
 
   document.getElementById('btn-remind-non')?.addEventListener('click', async () => {
-    const ok = await customConfirm('Remind Non-Responders', 'Send a WhatsApp reminder to caregivers who have not finished yet?', 'Remind');
+    const promptMsg = form.dispatch_mode === 'caregiver_link'
+      ? 'Send a free interactive reminder to pending caregivers with an open 24h chat window? (For others, re-share the free WA Link.)'
+      : 'Send a WhatsApp reminder to caregivers who have not finished yet?';
+    const ok = await customConfirm('Remind Non-Responders', promptMsg, 'Remind');
     if (!ok) return;
     const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/remind`, { method: 'POST' });
-    if (r.ok) showToast(`Queued ${r.remindedCount} reminder(s).`, 'success');
-    else showToast(r.error || 'Reminder failed', 'error');
+    if (r.ok) {
+      if (r.remindedCount > 0) {
+        const extra = r.skippedOutOfWindow ? ` (${r.skippedOutOfWindow} outside 24h window — re-share free WA Link)` : '';
+        showToast(`Queued ${r.remindedCount} free reminder(s)${extra}.`, 'success', 4500);
+      } else if (r.skippedOutOfWindow > 0 && r.caregiverStartLink) {
+        openShareWaLinkModal({
+          title: form.title,
+          shortCode: form.short_code,
+          caregiverStartLink: r.caregiverStartLink,
+          summaryNote: `${r.skippedOutOfWindow} pending caregiver(s) are outside the 24h chat window — re-share the free WA Link below ($0 fee).`
+        });
+      } else {
+        showToast('No eligible non-responders to remind right now.', 'info');
+      }
+    } else {
+      showToast(r.error || 'Reminder failed', 'error');
+    }
   });
 
   document.getElementById('btn-export-csv')?.addEventListener('click', async () => {
@@ -675,8 +754,11 @@ export async function renderFormAnalytics(container, formId) {
     }
   });
 
-  document.getElementById('btn-copy-wa-link')?.addEventListener('click', async () => {
-    try { await navigator.clipboard.writeText(caregiverStartLink); showToast('WhatsApp Start link copied.', 'success'); }
-    catch { await customAlert('WhatsApp Start Link', caregiverStartLink); }
+  document.getElementById('btn-copy-wa-link')?.addEventListener('click', () => {
+    openShareWaLinkModal({
+      title: form.title,
+      shortCode: form.short_code,
+      caregiverStartLink
+    });
   });
 }

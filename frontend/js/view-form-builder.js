@@ -77,7 +77,7 @@ export async function renderFormBuilder(container, editFormId = null) {
         description: existingForm.description || '',
         deadline_date: formatSgtDateInput(existingForm.deadline_at),
         dual_caregiver_mode: existingForm.dual_caregiver_mode === 'both' ? 'both' : 'either',
-        dispatch_mode: existingForm.dispatch_mode === 'caregiver_link' ? 'caregiver_link' : 'template_push',
+        dispatch_mode: existingForm.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
         drive_file_id: existingForm.drive_file_id || '',
         drive_file_url: existingForm.drive_file_url || '',
         drive_file_name: existingForm.drive_file_name || '',
@@ -102,7 +102,7 @@ export async function renderFormBuilder(container, editFormId = null) {
         description: '',
         deadline_date: '',
         dual_caregiver_mode: 'either',
-        dispatch_mode: 'template_push',
+        dispatch_mode: 'caregiver_link',
         drive_file_id: '',
         drive_file_url: '',
         drive_file_name: '',
@@ -211,8 +211,8 @@ export async function renderFormBuilder(container, editFormId = null) {
               <button type="button" data-dual="both" class="${draft.dual_caregiver_mode === 'both' ? activeToggleCls : idleToggleCls}">Both</button>
             </div>
             <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="mode-toggle">
-              <button type="button" data-mode="template_push" class="${draft.dispatch_mode === 'template_push' ? activeToggleCls : idleToggleCls}">WA Push</button>
-              <button type="button" data-mode="caregiver_link" class="${draft.dispatch_mode === 'caregiver_link' ? activeToggleCls : idleToggleCls}">WA Link</button>
+              <button type="button" data-mode="caregiver_link" title="100% Free — Caregivers start via shared WhatsApp link (no Meta template fees)" class="${draft.dispatch_mode === 'caregiver_link' ? activeToggleCls : idleToggleCls}">WA Link (Free)</button>
+              <button type="button" data-mode="template_push" title="Paid Meta Utility template push — requires Meta billing &amp; approved templates" class="${draft.dispatch_mode === 'template_push' ? activeToggleCls : idleToggleCls}">WA Push</button>
             </div>
             <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 hover:border-emerald-500 cursor-pointer font-bold text-slate-600 dark:text-neutral-300 transition-colors">
               ${icon('clip', 'w-3.5 h-3.5 text-emerald-600')}

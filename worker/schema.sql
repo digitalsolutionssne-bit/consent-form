@@ -84,7 +84,7 @@ CREATE TABLE IF NOT EXISTS forms (
   created_by TEXT NOT NULL,
   deadline_at INTEGER,
   dual_caregiver_mode TEXT NOT NULL DEFAULT 'either' CHECK (dual_caregiver_mode IN ('either', 'both')),
-  dispatch_mode TEXT NOT NULL DEFAULT 'template_push' CHECK (dispatch_mode IN ('template_push', 'caregiver_link')),
+  dispatch_mode TEXT NOT NULL DEFAULT 'caregiver_link' CHECK (dispatch_mode IN ('template_push', 'caregiver_link')),
   drive_file_id TEXT DEFAULT '',
   drive_file_url TEXT DEFAULT '',
   drive_file_name TEXT DEFAULT '',

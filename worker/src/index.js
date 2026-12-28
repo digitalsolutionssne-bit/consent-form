@@ -1943,7 +1943,7 @@ function parseTargetConfig(raw) {
       id, shortCode, title, String(body.description || ''), senderLabel, ownerId,
       body.deadline_at ? Number(body.deadline_at) : null,
       body.dual_caregiver_mode === 'both' ? 'both' : 'either',
-      body.dispatch_mode === 'caregiver_link' ? 'caregiver_link' : 'template_push',
+      body.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
       String(body.drive_file_id || ''), String(body.drive_file_url || ''), String(body.drive_file_name || ''),
       String(body.drive_file_mime || ''), String(body.file_sha256 || ''),
       String(body.wa_media_id || ''), Number(body.wa_media_uploaded_at || 0),
@@ -1968,7 +1968,7 @@ function parseTargetConfig(raw) {
       created_by: user.email,
       deadline_utc: isoFromSec(body.deadline_at),
       dual_caregiver_mode: body.dual_caregiver_mode === 'both' ? 'both' : 'either',
-      dispatch_mode: body.dispatch_mode === 'caregiver_link' ? 'caregiver_link' : 'template_push',
+      dispatch_mode: body.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
       drive_file_name: String(body.drive_file_name || ''),
       drive_file_url: String(body.drive_file_url || ''),
       file_sha256: String(body.file_sha256 || ''),
@@ -2152,6 +2152,9 @@ function parseTargetConfig(raw) {
       skippedAlreadySent,
       excludedCount,
       finalStudentCount: studentIds.length,
+      dispatchMode: form.dispatch_mode,
+      shortCode: form.short_code,
+      formTitle: form.title,
       waConfigured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN),
       caregiverStartLink: settings.wa_display_phone
         ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
@@ -2283,8 +2286,13 @@ function parseTargetConfig(raw) {
     ).bind(formId, ts - 1800).all();
 
     let queued = 0;
+    let skippedOutOfWindow = 0;
     for (const s of pending || []) {
       const inWindow = s.window_expires_at && s.window_expires_at > ts + 300;
+      if (!inWindow && form.dispatch_mode === 'caregiver_link') {
+        skippedOutOfWindow++;
+        continue;
+      }
       const payload = inWindow
         ? {
             to: s.caregiver_phone.replace(/^\+/, ''),
@@ -2308,7 +2316,10 @@ function parseTargetConfig(raw) {
     if (queued > 0 && env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN) {
       ctx.waitUntil(drainDispatchQueue(env, 25));
     }
-    return jsonResp({ ok: true, remindedCount: queued }, 200, request, env);
+    const caregiverStartLink = settings.wa_display_phone
+      ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
+      : '';
+    return jsonResp({ ok: true, remindedCount: queued, skippedOutOfWindow, caregiverStartLink }, 200, request, env);
   }
 
   // Form Dashboard & Analytics
