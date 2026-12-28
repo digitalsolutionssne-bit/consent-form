@@ -685,20 +685,77 @@ function evaluateConsentAndAlerts(questions, answers) {
   };
 }
 
+async function ensureFreshWaMediaId(env, form, forceRefresh = false) {
+  const formId = form.form_id || form.id;
+  const ts = nowSec();
+  const existingId = String(form.wa_media_id || '').trim();
+  const uploadedAt = Number(form.wa_media_uploaded_at || 0);
+  const isFresh = existingId && uploadedAt > ts - 25 * 86400;
+  if (!forceRefresh && isFresh) return existingId;
+  if (!form.drive_file_id || !env.WA_PHONE_NUMBER_ID || !env.WA_ACCESS_TOKEN) {
+    return existingId;
+  }
+  try {
+    const res = await callSignedGas(env, 'refreshWaMedia', {
+      driveFileId: form.drive_file_id,
+      waPhoneNumberId: env.WA_PHONE_NUMBER_ID,
+      waAccessToken: env.WA_ACCESS_TOKEN
+    });
+    if (res?.ok && res.waMediaId) {
+      const nextTs = Number(res.waMediaUploadedAt || ts);
+      form.wa_media_id = res.waMediaId;
+      form.wa_media_uploaded_at = nextTs;
+      if (formId) {
+        await env.DB.prepare('UPDATE forms SET wa_media_id = ?, wa_media_uploaded_at = ?, updated_at = ? WHERE id = ?')
+          .bind(res.waMediaId, nextTs, ts, formId).run();
+      }
+      return res.waMediaId;
+    }
+  } catch {
+    // Fall back to existing ID or Drive link below
+  }
+  return existingId;
+}
+
 async function sendReferenceDocIfPresent(env, toPhone, form) {
-  if (!form.wa_media_id) return { skipped: true };
+  if (!form.wa_media_id && !form.drive_file_id && !form.drive_file_url) return { skipped: true };
   const to = toPhone.replace(/^\+/, '');
   const isImage = (form.drive_file_mime || '').startsWith('image/');
-  return sendWhatsAppMessage(env, isImage
-    ? { to, type: 'image', image: { id: form.wa_media_id, caption: `Reference: ${form.title}` } }
-    : { to, type: 'document', document: { id: form.wa_media_id, filename: form.drive_file_name || 'Reference.pdf', caption: `Reference document for ${form.title}` } }
+  let mediaId = await ensureFreshWaMediaId(env, form, false);
+
+  const sendMedia = (id) => sendWhatsAppMessage(env, isImage
+    ? { to, type: 'image', image: { id, caption: `Reference: ${form.title}` } }
+    : { to, type: 'document', document: { id, filename: form.drive_file_name || 'Reference.pdf', caption: `Reference document for ${form.title}` } }
   );
+
+  if (mediaId) {
+    let res = await sendMedia(mediaId);
+    if (!res.ok && form.drive_file_id) {
+      // Retry once with a force-refreshed Meta media_id in case the cached media expired
+      const refreshed = await ensureFreshWaMediaId(env, form, true);
+      if (refreshed && refreshed !== mediaId) {
+        res = await sendMedia(refreshed);
+      }
+    }
+    if (res.ok) return res;
+  }
+
+  // Fallback: always deliver clickable Google Drive reference link if Meta media upload failed
+  if (form.drive_file_url) {
+    return sendWhatsAppMessage(env, {
+      to,
+      type: 'text',
+      text: { body: `📎 *Reference Document:* ${form.drive_file_name || form.title}\n${form.drive_file_url}` }
+    });
+  }
+  return { skipped: true };
 }
 
 async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst = false) {
   const session = await env.DB.prepare(
     `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
-            f.wa_media_id, f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
+            f.wa_media_id, f.wa_media_uploaded_at, f.drive_file_id, f.drive_file_url,
+            f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
      FROM sessions s
      JOIN students st ON st.id = s.student_id
      JOIN forms f ON f.id = s.form_id
@@ -736,7 +793,7 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
   ).bind(ts + 86400, ts, sessionId).run();
 
   let docRes = null;
-  if (sendDocFirst && session.wa_media_id) {
+  if (sendDocFirst && (session.wa_media_id || session.drive_file_id || session.drive_file_url)) {
     docRes = await sendReferenceDocIfPresent(env, caregiverPhone, session);
   }
 
@@ -956,7 +1013,8 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
   // 3. Explicit command payloads (start / confirm / edit / doc)
   if (buttonPayload.startsWith('cmd:start:')) {
     const sid = buttonPayload.slice('cmd:start:'.length);
-    await startOrResumeSession(env, sid, caregiverPhone, false);
+    const sRow = await env.DB.prepare('SELECT current_q_idx FROM sessions WHERE id = ?').bind(sid).first();
+    await startOrResumeSession(env, sid, caregiverPhone, !sRow || Number(sRow.current_q_idx || 0) === 0);
     return;
   }
 
@@ -2056,6 +2114,11 @@ function parseTargetConfig(raw) {
     await env.DB.prepare(`UPDATE forms SET status = 'active', target_summary = ?, updated_at = ? WHERE id = ?`)
       .bind(JSON.stringify(cfg), ts, formId).run();
 
+    // Pre-warm Meta media_id from Drive if missing or older than 25 days
+    if (form.drive_file_id) {
+      await ensureFreshWaMediaId(env, form, false);
+    }
+
     let queuedSessions = 0;
     let retriedSessions = 0;
     let queuedMessages = 0;
@@ -2176,6 +2239,9 @@ function parseTargetConfig(raw) {
     const singleSessionId = String(body.session_id || '').trim();
     const settings = await getAllSettings(env);
     const ts = nowSec();
+    if (form.drive_file_id) {
+      await ensureFreshWaMediaId(env, form, false);
+    }
 
     const query = singleSessionId
       ? `SELECT s.*, st.full_name AS student_name, cg.full_name AS caregiver_name, cg.opt_in_status
