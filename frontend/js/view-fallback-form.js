@@ -80,12 +80,10 @@ export async function renderFallbackFormView(container, token) {
     if (isReview) {
       const allQs = form.questions || [];
       const applicableIds = new Set(applicable.map((q) => q.id));
-      let hasSkipped = false;
       const summaryRows = allQs.map((q, i) => {
         const a = answers[q.id];
         const isSkipped = !applicableIds.has(q.id) || a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
         if (isSkipped) {
-          hasSkipped = true;
           return `
             <div class="p-2.5 rounded-xl bg-slate-50/40 dark:bg-black/40 border border-dashed border-slate-200 dark:border-neutral-800 flex items-center justify-between gap-2 opacity-75">
               <span class="text-slate-400 italic font-medium flex items-center gap-1.5">
@@ -109,10 +107,7 @@ export async function renderFallbackFormView(container, token) {
       }).join('');
 
       card.innerHTML = `
-        <div class="flex items-center justify-between gap-2 mb-3">
-          <h2 class="text-sm font-extrabold">Confirm Answers (${allQs.length}/${allQs.length})</h2>
-          ${hasSkipped ? `<span class="text-[10px] font-semibold text-slate-400">NA = skipped by flow</span>` : ''}
-        </div>
+        <h2 class="text-sm font-extrabold mb-3">Confirm Answers (${allQs.length}/${allQs.length})</h2>
         <div class="space-y-2 text-xs mb-4">${summaryRows}</div>
         <div class="flex gap-2">
           <button id="fb-edit-btn" type="button" class="flex-1 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-bold">Edit</button>

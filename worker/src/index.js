@@ -644,25 +644,21 @@ function fillSkippedAnswersWithNA(questions, rawAnswers) {
 function buildConfirmSummaryPayload(toPhone, form, studentName, session, questions, answers) {
   const to = toPhone.replace(/^\+/, '');
   const applicableIds = new Set(getApplicableQuestions(questions, answers).map((q) => q.id));
-  let hasSkipped = false;
   const lines = questions.map((q, i) => {
     const a = answers[q.id];
     const isSkipped = !applicableIds.has(q.id) || a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
     const label = q.shortLabel || q.prompt.slice(0, 36);
     if (isSkipped) {
-      hasSkipped = true;
       return `➖ _${i + 1}. ${label}: NA (skipped)_`;
     }
     const valStr = typeof a === 'object' ? (a.label || a.fileName || a.text || '') : String(a);
     return `✅ ${i + 1}. *${label}:* ${valStr}`;
   });
-  const legend = hasSkipped ? `\n\n_✅ Answered • ➖ NA (not applicable based on your answers)_` : '';
   const bodyText =
     `📋 *Please Review Your Consent (${questions.length}/${questions.length})*\n` +
     `*${form.title}* (${form.sender_label})\n` +
     `Student: *${studentName}*\n\n` +
     lines.join('\n') +
-    legend +
     `\n\nTap *Confirm & Submit* to record your official response.`;
 
   return {
