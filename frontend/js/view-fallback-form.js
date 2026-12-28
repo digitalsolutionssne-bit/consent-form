@@ -48,8 +48,9 @@ export async function renderFallbackFormView(container, token) {
 
   function renderStep() {
     const applicable = getApplicable();
+    const maxTotal = Math.max((form.questions || []).length, applicable.length);
     const isReview = stepIdx >= applicable.length;
-    const pct = Math.min(100, Math.round(((stepIdx + (isReview ? 0 : 0.5)) / Math.max(1, applicable.length)) * 100));
+    const pct = Math.min(100, Math.round(((stepIdx + (isReview ? 0 : 0.5)) / Math.max(1, maxTotal)) * 100));
 
     container.innerHTML = `
       <div class="max-w-md mx-auto pt-4 space-y-3">
@@ -111,7 +112,7 @@ export async function renderFallbackFormView(container, token) {
     const prevVal = answers[q.id]?.label || answers[q.id]?.value || '';
 
     card.innerHTML = `
-      <div class="text-[10px] font-bold uppercase text-slate-400 mb-1">${stepIdx + 1} / ${applicable.length}</div>
+      <div class="text-[10px] font-bold uppercase text-slate-400 mb-1">${stepIdx + 1} / ${maxTotal}</div>
       <h2 class="text-sm sm:text-base font-bold mb-4">${escapeHtml(q.prompt)}</h2>
       ${isChoice ? `
         <div class="space-y-2">

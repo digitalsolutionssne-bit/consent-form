@@ -560,10 +560,11 @@ function getApplicableQuestions(questions, answers) {
   });
 }
 
-function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx, applicableQuestions) {
+function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx, applicableQuestions, totalMaxQuestions = 0) {
   const q = applicableQuestions[qIdx];
   const to = toPhone.replace(/^\+/, '');
-  const header = `*(${qIdx + 1}/${applicableQuestions.length}) ${form.title}*\n_${form.sender_label} • For: ${studentName}_\n\n`;
+  const maxTotal = Math.max(Number(totalMaxQuestions || 0), applicableQuestions.length);
+  const header = `*(${qIdx + 1}/${maxTotal}) ${form.title}*\n_${form.sender_label} • For: ${studentName}_\n\n`;
   const helpHint = q.helpText ? `\n_${q.helpText}_` : '';
   const bodyText = `${header}${q.prompt}${helpHint}`.slice(0, 1020);
   const options = Array.isArray(q.options) ? q.options : [];
@@ -811,7 +812,7 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
   }
 
   const qIdx = Math.min(session.current_q_idx || 0, applicable.length - 1);
-  const payload = buildQuestionWhatsAppPayload(caregiverPhone, session, session.student_name, session, qIdx, applicable);
+  const payload = buildQuestionWhatsAppPayload(caregiverPhone, session, session.student_name, session, qIdx, applicable, questions.length);
   const qRes = await sendWhatsAppMessage(env, payload);
   await syncSessionToOutbox(env, sessionId);
   return { docRes, qRes };
@@ -1122,7 +1123,7 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       type: 'text',
       text: { body: '⚠️ That button is from an earlier question. Please answer the current question below:' }
     });
-    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable));
+    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable, questions.length));
     return;
   }
 
@@ -1148,7 +1149,7 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
         type: 'text',
         text: { body: 'Please tap one of the options provided below (or reply FILE to view the reference document).' }
       });
-      await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable));
+      await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable, questions.length));
       return;
     }
   } else if (currentQ.type === 'number') {
@@ -1222,7 +1223,7 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     await env.DB.prepare(
       `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'in_progress', last_wamid = ?, updated_at = ? WHERE id = ?`
     ).bind(JSON.stringify(answers), nextIdx, wamid, ts, activeSession.id).run();
-    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, nextIdx, nextApplicable));
+    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, nextIdx, nextApplicable, questions.length));
   } else {
     await env.DB.prepare(
       `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'awaiting_confirmation', last_wamid = ?, updated_at = ? WHERE id = ?`
