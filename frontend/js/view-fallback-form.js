@@ -28,6 +28,21 @@ export async function renderFallbackFormView(container, token) {
           <h1 class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Consent Recorded</h1>
           <p class="text-xs text-slate-600 dark:text-neutral-300"><strong>${escapeHtml(form.title)}</strong> · ${escapeHtml(session.student_name)} (${escapeHtml(session.class_name)})</p>
           <span class="inline-block text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-200/70 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200">${escapeHtml(session.status)}</span>
+          ${form.status === 'closed' ? `<p class="pt-1 text-[11px] text-slate-400">This form is now closed and no longer accepts edits.</p>` : ''}
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (form.status && form.status !== 'active') {
+    container.innerHTML = `
+      <div class="max-w-md mx-auto py-12">
+        <div class="p-6 rounded-2xl bg-white dark:bg-neutral-950 border border-rose-200 dark:border-rose-900/70 text-center space-y-2.5 shadow-sm">
+          <div class="w-12 h-12 mx-auto rounded-full bg-rose-100 dark:bg-rose-950/70 text-rose-600 dark:text-rose-400 flex items-center justify-center">${icon('lock', 'w-6 h-6')}</div>
+          <h1 class="text-base font-extrabold text-rose-700 dark:text-rose-300">Form Closed</h1>
+          <p class="text-xs text-slate-600 dark:text-neutral-300"><strong>${escapeHtml(form.title)}</strong> is currently closed and is no longer accepting new responses or edits.</p>
+          <p class="text-[11px] text-slate-400">Please contact ${escapeHtml(form.sender_label || 'the school office')} if you need assistance.</p>
         </div>
       </div>
     `;

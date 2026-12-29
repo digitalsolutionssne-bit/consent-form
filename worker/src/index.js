@@ -884,9 +884,13 @@ async function findCompletedSiblingSession(env, formId, studentId, excludeSessio
   ).bind(formId, studentId, excludeSessionId || '').first();
 }
 
+function formClosedMessage(title, senderLabel) {
+  return `🔒 *${title}* is currently closed and is no longer accepting new responses or edits. Please contact ${senderLabel || 'the school office'} if you need assistance.`;
+}
+
 async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst = false) {
   const session = await env.DB.prepare(
-    `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
+    `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.status AS form_status, f.questions_json,
             f.wa_media_id, f.wa_media_uploaded_at, f.drive_file_id, f.drive_file_url,
             f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
      FROM sessions s
@@ -895,6 +899,15 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
      WHERE s.id = ?`
   ).bind(sessionId).first();
   if (!session) return;
+
+  if (session.form_status !== 'active') {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: formClosedMessage(session.title, session.sender_label) }
+    });
+    return;
+  }
 
   if (session.status === 'completed' || session.status === 'declined') {
     await sendWhatsAppMessage(env, {
@@ -967,7 +980,7 @@ async function promptNextQueuedFormIfAny(env, caregiverPhone) {
      FROM sessions s
      JOIN forms f ON f.id = s.form_id
      JOIN students st ON st.id = s.student_id
-     WHERE s.caregiver_phone = ? AND s.status IN ('queued', 'sent', 'delivered', 'read')
+     WHERE s.caregiver_phone = ? AND f.status = 'active' AND s.status IN ('queued', 'sent', 'delivered', 'read')
      ORDER BY s.queue_rank ASC, s.created_at ASC
      LIMIT 10`
   ).bind(caregiverPhone).all();
@@ -1115,12 +1128,28 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
   // 2. Caregiver-initiated START <SHORT_CODE> (zero-cost hybrid entry point with strict eligibility gate)
   if (upperText.startsWith('START ')) {
     const code = upperText.slice(6).trim().split(/\s+/)[0];
-    const form = await env.DB.prepare(`SELECT id, title, target_summary FROM forms WHERE UPPER(short_code) = ? AND status = 'active'`).bind(code).first();
+    const form = await env.DB.prepare(`SELECT id, title, sender_label, status, target_summary FROM forms WHERE UPPER(short_code) = ?`).bind(code).first();
     if (!form) {
       await sendWhatsAppMessage(env, {
         to: caregiverPhone.replace(/^\+/, ''),
         type: 'text',
-        text: { body: `ℹ️ That consent form link (\`${code}\`) is invalid or no longer active. Please contact the school office or form teacher if you need help.` }
+        text: { body: `ℹ️ That consent form link (\`${code}\`) is invalid. Please contact the school office or form teacher if you need help.` }
+      });
+      return;
+    }
+    if (form.status === 'closed') {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: formClosedMessage(form.title, form.sender_label) }
+      });
+      return;
+    }
+    if (form.status !== 'active') {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: `ℹ️ *${form.title}* is not currently open for responses. Please contact ${form.sender_label || 'the school office'} if you need help.` }
       });
       return;
     }
@@ -1276,7 +1305,19 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
 
   if (buttonPayload.startsWith('cmd:edit:')) {
     const sid = buttonPayload.slice('cmd:edit:'.length);
-    const sRow = await env.DB.prepare('SELECT id, form_id, student_id, status FROM sessions WHERE id = ? AND caregiver_phone = ?').bind(sid, caregiverPhone).first();
+    const sRow = await env.DB.prepare(
+      `SELECT s.id, s.form_id, s.student_id, s.status, f.status AS form_status, f.title, f.sender_label
+       FROM sessions s JOIN forms f ON f.id = s.form_id
+       WHERE s.id = ? AND s.caregiver_phone = ?`
+    ).bind(sid, caregiverPhone).first();
+    if (sRow && sRow.form_status !== 'active') {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: formClosedMessage(sRow.title, sRow.sender_label) }
+      });
+      return;
+    }
     if (sRow && !['completed', 'declined', 'superseded'].includes(sRow.status)) {
       const sibDone = await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id);
       if (!sibDone) {
@@ -1315,13 +1356,13 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
 
   const activeSession = targetSessionId
     ? await env.DB.prepare(
-        `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
+        `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.status AS form_status, f.questions_json,
                 f.wa_media_id, f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
          FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
          WHERE s.id = ? AND s.caregiver_phone = ?`
       ).bind(targetSessionId, caregiverPhone).first()
     : await env.DB.prepare(
-        `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json,
+        `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.status AS form_status, f.questions_json,
                 f.wa_media_id, f.drive_file_name, f.drive_file_mime, f.file_sha256, f.dual_caregiver_mode
          FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
          WHERE s.caregiver_phone = ? AND s.status IN ('in_progress', 'awaiting_confirmation')
@@ -1329,9 +1370,10 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       ).bind(caregiverPhone).first();
 
   if (!activeSession) {
-    // Check if they have any pending/queued form and prompt them cleanly
+    // Check if they have any pending/queued form on an ACTIVE form and prompt them cleanly
     const anyPending = await env.DB.prepare(
-      `SELECT id FROM sessions WHERE caregiver_phone = ? AND status IN ('queued', 'sent', 'delivered', 'read') LIMIT 1`
+      `SELECT s.id FROM sessions s JOIN forms f ON f.id = s.form_id
+       WHERE s.caregiver_phone = ? AND f.status = 'active' AND s.status IN ('queued', 'sent', 'delivered', 'read') LIMIT 1`
     ).bind(caregiverPhone).first();
     if (anyPending) {
       await promptNextQueuedFormIfAny(env, caregiverPhone);
@@ -1342,6 +1384,15 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
         text: { body: 'You have no pending consent forms at the moment. Thank you!' }
       });
     }
+    return;
+  }
+
+  if (activeSession.form_status !== 'active') {
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: formClosedMessage(activeSession.title, activeSession.sender_label) }
+    });
     return;
   }
 
@@ -1501,11 +1552,22 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
 async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
   const ts = nowSec();
   const session = await env.DB.prepare(
-    `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json, f.file_sha256, f.dual_caregiver_mode
+    `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.status AS form_status, f.questions_json, f.file_sha256, f.dual_caregiver_mode
      FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
      WHERE s.id = ?`
   ).bind(sessionId).first();
   if (!session) return { ok: false, reason: 'not_found' };
+
+  if (session.form_status !== 'active') {
+    if (caregiverPhone) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: formClosedMessage(session.title, session.sender_label) }
+      });
+    }
+    return { ok: false, reason: 'form_closed' };
+  }
 
   if (session.status === 'completed' || session.status === 'declined') {
     if (caregiverPhone) {
@@ -2298,6 +2360,53 @@ async function handleApi(request, env, ctx) {
     return jsonResp({ ok: true, id, short_code: shortCode, status: nextStatus }, 200, request, env);
   }
 
+  // Toggle Form Open / Closed Status (Admin / Owner)
+  const statusMatch = path.match(/^\/api\/forms\/([^/]+)\/status$/);
+  if (statusMatch && method === 'POST') {
+    const formId = decodeURIComponent(statusMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+
+    const body = await request.json().catch(() => ({}));
+    const nextStatus = body.status === 'closed' ? 'closed' : (body.status === 'active' ? 'active' : '');
+    if (!nextStatus) {
+      return jsonResp({ ok: false, error: 'Status must be "active" or "closed".' }, 400, request, env);
+    }
+
+    const ts = nowSec();
+    await env.DB.prepare(`UPDATE forms SET status = ?, updated_at = ? WHERE id = ?`).bind(nextStatus, ts, formId).run();
+
+    await recordAuditEvent(env, {
+      form_id: formId,
+      action: nextStatus === 'closed' ? 'FORM_CLOSED' : 'FORM_REOPENED',
+      value_text: `By ${user.email}: "${form.title}" (${form.status} -> ${nextStatus})`
+    });
+
+    const questions = safeJsonParse(form.questions_json, []);
+    await enqueueOutbox(env, 'Forms', 'upsert', formId, {
+      form_id: formId,
+      short_code: form.short_code,
+      title: form.title,
+      sender_label: form.sender_label,
+      created_by: user.email,
+      deadline_utc: isoFromSec(form.deadline_at),
+      dual_caregiver_mode: 'either',
+      dispatch_mode: form.dispatch_mode || 'caregiver_link',
+      drive_file_name: form.drive_file_name || '',
+      drive_file_url: form.drive_file_url || '',
+      file_sha256: form.file_sha256 || '',
+      wa_media_id: form.wa_media_id || '',
+      status: nextStatus,
+      question_count: questions.length,
+      updated_utc: new Date().toISOString()
+    });
+
+    return jsonResp({ ok: true, id: formId, status: nextStatus }, 200, request, env);
+  }
+
   // Send Form in 1 Click (Supports Levels, Classes, Groups, Students + Exclusions)
   const sendMatch = path.match(/^\/api\/forms\/([^/]+)\/send$/);
   if (sendMatch && method === 'POST') {
@@ -2306,6 +2415,9 @@ async function handleApi(request, env, ctx) {
     if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
     if (user.role !== 'admin' && form.created_by !== user.id) {
       return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+    if (form.status === 'closed') {
+      return jsonResp({ ok: false, error: 'This form is closed. Reopen it first before sending to recipients.' }, 409, request, env);
     }
 
     const body = await request.json().catch(() => ({}));
@@ -2452,6 +2564,9 @@ async function handleApi(request, env, ctx) {
     if (user.role !== 'admin' && form.created_by !== user.id) {
       return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
     }
+    if (form.status === 'closed') {
+      return jsonResp({ ok: false, error: 'This form is closed. Reopen it first before retrying failed deliveries.' }, 409, request, env);
+    }
 
     const body = await request.json().catch(() => ({}));
     const singleSessionId = String(body.session_id || '').trim();
@@ -2564,6 +2679,9 @@ async function handleApi(request, env, ctx) {
     if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
     if (user.role !== 'admin' && form.created_by !== user.id) {
       return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+    if (form.status === 'closed') {
+      return jsonResp({ ok: false, error: 'This form is closed. Reopen it first before sending reminders.' }, 409, request, env);
     }
 
     const settings = await getAllSettings(env);
@@ -2907,7 +3025,7 @@ async function issueSessionResponse(user, request, env) {
 async function handlePublicFallbackForm(request, env, method, token) {
   const session = await env.DB.prepare(
     `SELECT s.*, st.full_name AS student_name, st.class_name, cg.full_name AS caregiver_name,
-            f.title, f.description, f.sender_label, f.drive_file_name, f.drive_file_url,
+            f.title, f.description, f.sender_label, f.status AS form_status, f.drive_file_name, f.drive_file_url,
             f.file_sha256, f.questions_json, f.deadline_at
      FROM sessions s
      JOIN students st ON st.id = s.student_id
@@ -2944,6 +3062,7 @@ async function handlePublicFallbackForm(request, env, method, token) {
         title: session.title,
         description: session.description,
         sender_label: session.sender_label,
+        status: session.form_status || 'active',
         drive_file_name: session.drive_file_name,
         drive_file_url: session.drive_file_url,
         questions: safeJsonParse(session.questions_json, [])
@@ -2952,6 +3071,9 @@ async function handlePublicFallbackForm(request, env, method, token) {
   }
 
   if (method === 'POST') {
+    if (session.form_status !== 'active') {
+      return jsonResp({ ok: false, error: 'This consent form is closed and is no longer accepting new responses or edits.' }, 403, request, env);
+    }
     if (session.status === 'completed' || session.status === 'declined' || session.status === 'superseded') {
       return jsonResp({ ok: false, error: 'This consent form has already been submitted.' }, 409, request, env);
     }

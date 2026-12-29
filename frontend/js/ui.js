@@ -37,6 +37,8 @@ export function icon(name, cls = 'w-4 h-4') {
     sort: '<path stroke-linecap="round" stroke-linejoin="round" d="M8.25 15L12 18.75 15.75 15m-7.5-6L12 5.25 15.75 9"/>',
     sortAsc: '<path stroke-linecap="round" stroke-linejoin="round" d="M4.5 15.75l7.5-7.5 7.5 7.5"/>',
     sortDesc: '<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/>',
+    lock: '<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/>',
+    unlock: '<path stroke-linecap="round" stroke-linejoin="round" d="M13.5 10.5V6.75a4.5 4.5 0 119 0v3.75M3.75 21.75h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H3.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/>',
     grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>'
   };
   return `<svg class="${cls} shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${paths[name] || ''}</svg>`;
@@ -223,6 +225,7 @@ export function statusBadge(status) {
     sent: 'bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300',
     queued: 'bg-slate-100 text-slate-700 dark:bg-neutral-900 dark:text-neutral-300',
     draft: 'bg-slate-100 text-slate-700 dark:bg-neutral-900 dark:text-neutral-300',
+    closed: 'bg-rose-100 text-rose-800 dark:bg-rose-950/70 dark:text-rose-300',
     superseded: 'bg-purple-100 text-purple-800 dark:bg-purple-900/50 dark:text-purple-300'
   };
   const cls = map[status] || map.queued;

@@ -130,13 +130,20 @@ export async function renderDashboardList(container) {
               </div>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
+              ${f.status !== 'draft' ? `
+                <button type="button" data-quick-toggle-status="${escapeHtml(f.id)}" data-cur-status="${escapeHtml(f.status)}" data-form-title="${escapeHtml(f.title)}"
+                  title="${f.status === 'closed' ? 'Reopen Form' : 'Close Form'}" aria-label="${f.status === 'closed' ? 'Reopen form' : 'Close form'}"
+                  class="p-2.5 sm:px-2.5 sm:py-2 rounded-xl border ${f.status === 'closed' ? 'border-emerald-300 dark:border-emerald-800 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50' : 'border-slate-200 dark:border-neutral-700 text-slate-600 dark:text-neutral-300 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600'} text-xs font-bold inline-flex items-center gap-1 transition-colors">
+                  ${icon(f.status === 'closed' ? 'unlock' : 'lock', 'w-4 h-4')}
+                </button>
+              ` : ''}
               <a href="#/forms/${encodeURIComponent(f.id)}/edit" title="${f.status === 'draft' ? 'Edit Draft' : 'Edit Form'}" aria-label="Edit form"
                 class="p-2.5 sm:px-2.5 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
                 ${icon('edit', 'w-4 h-4')}
                 <span class="hidden md:inline">Edit</span>
               </a>
-              <button type="button" data-quick-send="${escapeHtml(f.id)}" title="1-Click Send via WhatsApp" aria-label="Send form"
-                class="p-2.5 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+              <button type="button" data-quick-send="${escapeHtml(f.id)}" ${f.status === 'closed' ? 'disabled' : ''} title="${f.status === 'closed' ? 'Reopen form to send' : '1-Click Send via WhatsApp'}" aria-label="Send form"
+                class="p-2.5 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
                 ${icon('send', 'w-4 h-4')}
                 <span class="hidden sm:inline">Send</span>
               </button>
@@ -153,6 +160,35 @@ export async function renderDashboardList(container) {
 
     listEl.querySelectorAll('[data-quick-send]').forEach((btn) => {
       btn.addEventListener('click', () => openSendFormModal(btn.getAttribute('data-quick-send'), () => silentRefreshList({ force: true })));
+    });
+
+    listEl.querySelectorAll('[data-quick-toggle-status]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fid = btn.getAttribute('data-quick-toggle-status');
+        const cur = btn.getAttribute('data-cur-status');
+        const fTitle = btn.getAttribute('data-form-title') || 'this form';
+        const closing = cur !== 'closed';
+        const ok = await customConfirm(
+          closing ? 'Close Consent Form?' : 'Reopen Consent Form?',
+          closing
+            ? `Close "${fTitle}"? Caregivers will no longer be able to submit new entries or edit existing responses via WhatsApp or web link.`
+            : `Reopen "${fTitle}" to accept new responses and edits again?`,
+          closing ? 'Close Form' : 'Reopen Form',
+          closing
+        );
+        if (!ok) return;
+        const r = await apiRequest(`/api/forms/${encodeURIComponent(fid)}/status`, {
+          method: 'POST',
+          body: { status: closing ? 'closed' : 'active' }
+        });
+        if (r.ok) {
+          LiveSync.emit('forms', { formId: fid });
+          showToast(closing ? 'Form closed.' : 'Form reopened.', closing ? 'warning' : 'success');
+          await silentRefreshList({ force: true });
+        } else {
+          showToast(r.error || 'Could not update form status', 'error');
+        }
+      });
     });
   }
 
@@ -429,7 +465,7 @@ export async function renderFormAnalytics(container, formId) {
         <div class="min-w-0">
           <div class="flex items-center gap-1.5">
             <h1 class="text-base sm:text-xl font-extrabold tracking-tight truncate">${escapeHtml(form.title)}</h1>
-            ${statusBadge(form.status)}
+            <span id="analytics-status-badge">${statusBadge(form.status)}</span>
           </div>
           <div class="text-[11px] text-slate-400 flex items-center gap-1.5 truncate">
             <span>${escapeHtml(form.sender_label)}</span>
@@ -446,17 +482,18 @@ export async function renderFormAnalytics(container, formId) {
           class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
           ${icon('sliders', 'w-4 h-4')} <span class="hidden md:inline">Customize</span>
         </button>
+        <span id="status-toggle-slot" class="inline-flex"></span>
         <a href="#/forms/${encodeURIComponent(form.id)}/edit" title="${form.status === 'draft' ? 'Edit Draft' : 'Edit Form'}" aria-label="Edit Form"
           class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('edit', 'w-4 h-4')} <span class="hidden sm:inline">Edit</span>
         </a>
         <button id="btn-send-more" type="button" title="1-Click Send" aria-label="Send"
-          class="p-2 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          class="p-2 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('send', 'w-4 h-4')} <span class="hidden sm:inline">Send</span>
         </button>
         <span id="retry-btn-slot" class="inline-flex"></span>
         <button id="btn-remind-non" type="button" title="Remind Non-Responders" aria-label="Remind"
-          class="p-2 sm:px-3 sm:py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5">
+          class="p-2 sm:px-3 sm:py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('bell', 'w-4 h-4')} <span class="hidden sm:inline">Remind</span>
         </button>
         <button id="btn-export-csv" type="button" title="Download CSV" aria-label="Download CSV"
@@ -474,6 +511,17 @@ export async function renderFormAnalytics(container, formId) {
           </button>
         ` : ''}
       </div>
+    </div>
+
+    <!-- Closed Form Banner (Visible When Form Status === Closed) -->
+    <div id="form-closed-banner" class="mb-4 p-3 rounded-2xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/70 text-rose-800 dark:text-rose-200 text-xs flex flex-wrap items-center justify-between gap-2 ${form.status === 'closed' ? '' : 'hidden'}">
+      <div class="flex items-center gap-2">
+        ${icon('lock', 'w-4 h-4 shrink-0 text-rose-600 dark:text-rose-400')}
+        <span><strong>Form Closed:</strong> Caregivers trying to submit new entries or edit existing answers receive a closed notice.</span>
+      </div>
+      <button type="button" id="btn-banner-reopen" class="px-3 py-1 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1">
+        ${icon('unlock', 'w-3.5 h-3.5')} Reopen
+      </button>
     </div>
 
     <!-- Clickable 5-Metric KPI Strip (Toggleable via Customize) -->
@@ -909,7 +957,7 @@ export async function renderFormAnalytics(container, formId) {
   function renderRetryButtonSlot() {
     const slot = document.getElementById('retry-btn-slot');
     if (!slot) return;
-    if (funnel.failed > 0) {
+    if (funnel.failed > 0 && form.status !== 'closed') {
       slot.innerHTML = `
         <button id="btn-retry-failed" type="button" title="Retry ${funnel.failed} Failed Attempt(s)" aria-label="Retry Failed"
           class="p-2 sm:px-3 sm:py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
@@ -945,6 +993,65 @@ export async function renderFormAnalytics(container, formId) {
       });
     } else {
       slot.innerHTML = '';
+    }
+  }
+
+  async function toggleFormOpenClosed() {
+    const closing = form.status !== 'closed';
+    const ok = await customConfirm(
+      closing ? 'Close Consent Form?' : 'Reopen Consent Form?',
+      closing
+        ? `Close "${form.title}"?\n\nCaregivers will no longer be able to submit new responses or edit existing answers via WhatsApp or web link until you reopen it.`
+        : `Reopen "${form.title}" so caregivers can submit responses and edits again?`,
+      closing ? 'Close Form' : 'Reopen Form',
+      closing
+    );
+    if (!ok) return;
+    const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/status`, {
+      method: 'POST',
+      body: { status: closing ? 'closed' : 'active' }
+    });
+    if (r.ok) {
+      LiveSync.emit('forms', { formId });
+      showToast(closing ? 'Form closed — new entries & edits are now blocked.' : 'Form reopened — now accepting responses.', closing ? 'warning' : 'success', 3800);
+      await silentRefreshAnalytics({ force: true });
+    } else {
+      showToast(r.error || 'Could not update form status', 'error');
+    }
+  }
+
+  function renderStatusControls() {
+    const isClosed = form.status === 'closed';
+    const badgeEl = document.getElementById('analytics-status-badge');
+    if (badgeEl) badgeEl.innerHTML = statusBadge(form.status);
+
+    const bannerEl = document.getElementById('form-closed-banner');
+    if (bannerEl) bannerEl.classList.toggle('hidden', !isClosed);
+
+    const sendBtn = document.getElementById('btn-send-more');
+    if (sendBtn) {
+      sendBtn.disabled = isClosed;
+      sendBtn.title = isClosed ? 'Reopen form to send' : '1-Click Send';
+    }
+    const remindBtn = document.getElementById('btn-remind-non');
+    if (remindBtn) {
+      remindBtn.disabled = isClosed;
+      remindBtn.title = isClosed ? 'Reopen form to remind' : 'Remind Non-Responders';
+    }
+
+    const slot = document.getElementById('status-toggle-slot');
+    if (slot) {
+      if (form.status === 'draft') {
+        slot.innerHTML = '';
+      } else {
+        slot.innerHTML = `
+          <button id="btn-toggle-form-status" type="button" title="${isClosed ? 'Reopen Form' : 'Close Form'}" aria-label="${isClosed ? 'Reopen Form' : 'Close Form'}"
+            class="p-2 sm:px-3 sm:py-2 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${isClosed ? 'border-emerald-500 bg-emerald-600 hover:bg-emerald-700 text-white' : 'border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100 dark:hover:bg-rose-950/70'}">
+            ${icon(isClosed ? 'unlock' : 'lock', 'w-4 h-4')} <span class="hidden sm:inline">${isClosed ? 'Reopen' : 'Close'}</span>
+          </button>
+        `;
+        slot.querySelector('#btn-toggle-form-status')?.addEventListener('click', toggleFormOpenClosed);
+      }
     }
   }
 
@@ -989,6 +1096,7 @@ export async function renderFormAnalytics(container, formId) {
       totalCols = 5 + questions.length;
 
       patchKpiNumbers();
+      renderStatusControls();
       renderRetryButtonSlot();
       if (questions.map((q) => `${q.id}:${q.shortLabel}`).join('|') !== prevQKey) {
         renderTableHeader();
@@ -1017,12 +1125,15 @@ export async function renderFormAnalytics(container, formId) {
     }
   }
 
+  renderStatusControls();
   renderRetryButtonSlot();
   renderTableHeader();
   renderActiveChips();
   refreshVizStudio();
   renderRows();
   AppState.silentRefresh = silentRefreshAnalytics;
+
+  document.getElementById('btn-banner-reopen')?.addEventListener('click', toggleFormOpenClosed);
 
   document.getElementById('btn-customize-dash')?.addEventListener('click', () => {
     customizeMode = !customizeMode;
