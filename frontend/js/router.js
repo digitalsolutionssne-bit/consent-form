@@ -54,6 +54,7 @@ function updateNavChrome(routeKey, isPublic = false) {
 export async function routeNow() {
   const container = document.getElementById('app-container');
   if (!container) return;
+  AppState.silentRefresh = null;
 
   const rawHash = (window.location.hash || '#/dashboard').replace(/^#/, '');
   const path = rawHash.split('?')[0] || '/dashboard';

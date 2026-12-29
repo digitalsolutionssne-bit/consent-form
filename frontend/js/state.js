@@ -13,6 +13,7 @@ export const AppState = {
   },
   activeView: 'dashboard',
   activeFormId: null,
+  silentRefresh: null,
   listeners: new Set(),
 
   subscribe(fn) {

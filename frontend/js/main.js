@@ -7,10 +7,14 @@ import { VersionSync } from './version-check.js';
 import { LiveSync } from './live-sync.js';
 import { routeNow } from './router.js';
 
+function hasOpenModal() {
+  return Boolean(document.querySelector('#modal-root > div'));
+}
+
 function isUserTyping() {
   const a = document.activeElement;
   if (!a) return false;
-  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) || a.isContentEditable || Boolean(document.querySelector('#modal-root > div'));
+  return ['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) || a.isContentEditable || hasOpenModal();
 }
 
 async function bootstrap() {
@@ -32,8 +36,12 @@ async function bootstrap() {
   }
 
   // Wire global header buttons
-  document.getElementById('btn-global-refresh')?.addEventListener('click', () => {
-    routeNow();
+  document.getElementById('btn-global-refresh')?.addEventListener('click', async () => {
+    if (typeof AppState.silentRefresh === 'function') {
+      await AppState.silentRefresh({ force: true });
+    } else {
+      await routeNow();
+    }
     showToast('Refreshed.', 'info', 1500);
   });
 
@@ -45,19 +53,18 @@ async function bootstrap() {
     routeNow();
   });
 
-  // Live WebSocket delta & polling sync
+  // Live WebSocket delta & silent background auto-sync (never flashes full page)
   LiveSync.init((domain) => {
-    if (isUserTyping()) return;
     if (!AppState.user) return;
-    if (domain === 'poll') {
-      if (AppState.activeView === 'dashboard' || AppState.activeView === 'form-detail') {
-        routeNow();
+    if (domain === 'poll' || domain === 'forms') {
+      if (hasOpenModal()) return;
+      if (typeof AppState.silentRefresh === 'function') {
+        AppState.silentRefresh();
       }
       return;
     }
-    if (domain === 'forms' && (AppState.activeView === 'dashboard' || AppState.activeView === 'form-detail')) {
-      routeNow();
-    } else if (domain === 'directory' && AppState.activeView === 'directory') {
+    if (isUserTyping()) return;
+    if (domain === 'directory' && AppState.activeView === 'directory') {
       routeNow();
     } else if (domain === 'settings' && AppState.activeView === 'settings') {
       routeNow();

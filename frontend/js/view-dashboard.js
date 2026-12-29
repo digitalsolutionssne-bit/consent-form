@@ -12,6 +12,22 @@ import {
   renderVisualizationStudio
 } from './dashboard-viz.js';
 
+function buildFormsListFingerprint(forms) {
+  return (forms || []).map((f) => {
+    const s = f.stats || {};
+    return `${f.id}|${f.title}|${f.status}|${f.updated_at}|${(f.questions || []).length}|${s.total || 0}|${s.completed || 0}|${s.declined || 0}|${s.failed || 0}|${s.alerts || 0}`;
+  }).join(';;');
+}
+
+function buildAnalyticsFingerprint(data) {
+  const f = data?.form || {};
+  const fn = data?.funnel || {};
+  const sess = (data?.sessions || []).map((s) =>
+    `${s.id}|${s.status}|${s.updated_at}|${s.confirmed_at}|${s.has_alert_flag}|${s.error_message || ''}|${JSON.stringify(s.answers || {})}`
+  ).join(';');
+  return `${f.updated_at || 0}|${f.title || ''}|${f.status || ''}|${(f.questions || []).length}|${JSON.stringify(fn)}|${data?.chainTipHash || ''}|${sess}`;
+}
+
 export async function renderDashboardList(container) {
   container.innerHTML = `
     <div class="flex items-center justify-between gap-2 mb-4">
@@ -34,6 +50,127 @@ export async function renderDashboardList(container) {
     </div>
   `;
 
+  let lastFp = '';
+  let inFlight = false;
+
+  function paintDashboardList(forms) {
+    AppState.forms = forms || [];
+    const totals = AppState.forms.reduce((acc, f) => {
+      const s = f.stats || {};
+      acc.forms += 1;
+      acc.dispatched += Number(s.total || 0);
+      acc.completed += Number(s.completed || 0);
+      acc.alerts += Number(s.alerts || 0);
+      return acc;
+    }, { forms: 0, dispatched: 0, completed: 0, alerts: 0 });
+
+    const rate = totals.dispatched ? Math.round((totals.completed / totals.dispatched) * 100) : 0;
+    const kpisEl = document.getElementById('dash-kpis');
+    if (kpisEl) {
+      kpisEl.innerHTML = [
+        { ic: 'pdf', val: totals.forms, lbl: 'Forms', tone: 'text-slate-800 dark:text-neutral-100' },
+        { ic: 'send', val: totals.dispatched, lbl: 'Sent', tone: 'text-sky-600 dark:text-sky-400' },
+        { ic: 'check', val: `${rate}%`, lbl: 'Done', tone: 'text-emerald-600 dark:text-emerald-400' },
+        { ic: 'alert', val: totals.alerts, lbl: 'Alerts', tone: 'text-amber-600 dark:text-amber-400' }
+      ].map((k) => `
+        <div class="p-3 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 flex items-center gap-2.5">
+          <div class="hidden sm:flex w-8 h-8 rounded-xl bg-slate-100 dark:bg-neutral-900 items-center justify-center ${k.tone}">${icon(k.ic, 'w-4 h-4')}</div>
+          <div class="min-w-0">
+            <div class="text-base sm:text-xl font-extrabold leading-none ${k.tone}">${k.val}</div>
+            <div class="mt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">${k.lbl}</div>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    const listEl = document.getElementById('dash-forms-list');
+    if (!listEl) return;
+    if (AppState.forms.length === 0) {
+      listEl.innerHTML = `
+        <div class="p-8 rounded-2xl bg-white dark:bg-neutral-950 border border-dashed border-slate-300 dark:border-neutral-700 text-center space-y-3">
+          <div class="w-11 h-11 mx-auto rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">${icon('pdf', 'w-6 h-6')}</div>
+          <div class="text-sm font-bold">No consent forms yet</div>
+          <div class="flex justify-center gap-2">
+            <a href="#/directory" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-bold inline-flex items-center gap-1.5">${icon('users', 'w-3.5 h-3.5')} People</a>
+            <a href="#/forms/new" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5">${icon('plus', 'w-3.5 h-3.5')} New Form</a>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = AppState.forms.map((f) => {
+      const s = f.stats || {};
+      const total = Number(s.total || 0);
+      const done = Number(s.completed || 0) + Number(s.declined || 0);
+      const pct = total ? Math.round((done / total) * 100) : 0;
+      return `
+        <div class="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 hover:border-emerald-400/70 transition-colors">
+          <div class="flex items-center justify-between gap-3">
+            <div class="min-w-0 flex-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <a href="#/forms/${encodeURIComponent(f.id)}" class="text-sm sm:text-base font-extrabold hover:text-emerald-600 dark:hover:text-emerald-400 truncate">${escapeHtml(f.title)}</a>
+                ${statusBadge(f.status)}
+                ${f.drive_file_name ? `<span title="${escapeHtml(f.drive_file_name)}" class="inline-flex items-center p-1 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400">${icon('clip', 'w-3.5 h-3.5')}</span>` : ''}
+                ${Number(s.failed || 0) > 0 ? `<span title="${s.failed} failed delivery(s)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[10px] font-bold">${icon('sync', 'w-3 h-3')} ${s.failed} failed</span>` : ''}
+                ${Number(s.alerts || 0) > 0 ? `<span title="${s.alerts} alert flag(s)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold">${icon('alert', 'w-3 h-3')} ${s.alerts}</span>` : ''}
+              </div>
+              <div class="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
+                <span class="truncate">${escapeHtml(f.sender_label)}</span>
+                <span>·</span>
+                <span>${(f.questions || []).length}Q</span>
+                <span class="hidden sm:inline">·</span>
+                <span class="hidden sm:inline font-mono">${escapeHtml(f.short_code)}</span>
+              </div>
+              <div class="mt-2.5 flex items-center gap-2.5">
+                <div class="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-neutral-900 overflow-hidden max-w-sm">
+                  <div class="h-full rounded-full bg-emerald-500 transition-all" style="width:${pct}%"></div>
+                </div>
+                <span class="text-[11px] font-bold text-slate-500 dark:text-neutral-400 whitespace-nowrap">${done}/${total} · ${pct}%</span>
+              </div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <a href="#/forms/${encodeURIComponent(f.id)}/edit" title="${f.status === 'draft' ? 'Edit Draft' : 'Edit Form'}" aria-label="Edit form"
+                class="p-2.5 sm:px-2.5 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
+                ${icon('edit', 'w-4 h-4')}
+                <span class="hidden md:inline">Edit</span>
+              </a>
+              <button type="button" data-quick-send="${escapeHtml(f.id)}" title="1-Click Send via WhatsApp" aria-label="Send form"
+                class="p-2.5 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+                ${icon('send', 'w-4 h-4')}
+                <span class="hidden sm:inline">Send</span>
+              </button>
+              <a href="#/forms/${encodeURIComponent(f.id)}" title="Open Analytics" aria-label="Open Analytics"
+                class="p-2.5 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
+                ${icon('chart', 'w-4 h-4')}
+                <span class="hidden sm:inline">View</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-quick-send]').forEach((btn) => {
+      btn.addEventListener('click', () => openSendFormModal(btn.getAttribute('data-quick-send'), () => silentRefreshList({ force: true })));
+    });
+  }
+
+  async function silentRefreshList({ force = false } = {}) {
+    if (inFlight || AppState.activeView !== 'dashboard') return;
+    inFlight = true;
+    try {
+      const next = await apiRequest('/api/forms');
+      if (!next.ok || AppState.activeView !== 'dashboard') return;
+      const fp = buildFormsListFingerprint(next.forms);
+      if (!force && fp === lastFp) return;
+      lastFp = fp;
+      paintDashboardList(next.forms || []);
+    } finally {
+      inFlight = false;
+    }
+  }
+
   const res = await apiRequest('/api/forms');
   if (!res.ok) {
     document.getElementById('dash-forms-list').innerHTML =
@@ -41,103 +178,9 @@ export async function renderDashboardList(container) {
     return;
   }
 
-  AppState.forms = res.forms || [];
-  const totals = AppState.forms.reduce((acc, f) => {
-    const s = f.stats || {};
-    acc.forms += 1;
-    acc.dispatched += Number(s.total || 0);
-    acc.completed += Number(s.completed || 0);
-    acc.alerts += Number(s.alerts || 0);
-    return acc;
-  }, { forms: 0, dispatched: 0, completed: 0, alerts: 0 });
-
-  const rate = totals.dispatched ? Math.round((totals.completed / totals.dispatched) * 100) : 0;
-
-  document.getElementById('dash-kpis').innerHTML = [
-    { ic: 'pdf', val: totals.forms, lbl: 'Forms', tone: 'text-slate-800 dark:text-neutral-100' },
-    { ic: 'send', val: totals.dispatched, lbl: 'Sent', tone: 'text-sky-600 dark:text-sky-400' },
-    { ic: 'check', val: `${rate}%`, lbl: 'Done', tone: 'text-emerald-600 dark:text-emerald-400' },
-    { ic: 'alert', val: totals.alerts, lbl: 'Alerts', tone: 'text-amber-600 dark:text-amber-400' }
-  ].map((k) => `
-    <div class="p-3 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 flex items-center gap-2.5">
-      <div class="hidden sm:flex w-8 h-8 rounded-xl bg-slate-100 dark:bg-neutral-900 items-center justify-center ${k.tone}">${icon(k.ic, 'w-4 h-4')}</div>
-      <div class="min-w-0">
-        <div class="text-base sm:text-xl font-extrabold leading-none ${k.tone}">${k.val}</div>
-        <div class="mt-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 truncate">${k.lbl}</div>
-      </div>
-    </div>
-  `).join('');
-
-  const listEl = document.getElementById('dash-forms-list');
-  if (AppState.forms.length === 0) {
-    listEl.innerHTML = `
-      <div class="p-8 rounded-2xl bg-white dark:bg-neutral-950 border border-dashed border-slate-300 dark:border-neutral-700 text-center space-y-3">
-        <div class="w-11 h-11 mx-auto rounded-2xl bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">${icon('pdf', 'w-6 h-6')}</div>
-        <div class="text-sm font-bold">No consent forms yet</div>
-        <div class="flex justify-center gap-2">
-          <a href="#/directory" class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-bold inline-flex items-center gap-1.5">${icon('users', 'w-3.5 h-3.5')} People</a>
-          <a href="#/forms/new" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5">${icon('plus', 'w-3.5 h-3.5')} New Form</a>
-        </div>
-      </div>
-    `;
-    return;
-  }
-
-  listEl.innerHTML = AppState.forms.map((f) => {
-    const s = f.stats || {};
-    const total = Number(s.total || 0);
-    const done = Number(s.completed || 0) + Number(s.declined || 0);
-    const pct = total ? Math.round((done / total) * 100) : 0;
-    return `
-      <div class="p-3.5 sm:p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 hover:border-emerald-400/70 transition-colors">
-        <div class="flex items-center justify-between gap-3">
-          <div class="min-w-0 flex-1">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <a href="#/forms/${encodeURIComponent(f.id)}" class="text-sm sm:text-base font-extrabold hover:text-emerald-600 dark:hover:text-emerald-400 truncate">${escapeHtml(f.title)}</a>
-              ${statusBadge(f.status)}
-              ${f.drive_file_name ? `<span title="${escapeHtml(f.drive_file_name)}" class="inline-flex items-center p-1 rounded-md bg-teal-50 dark:bg-teal-950/50 text-teal-600 dark:text-teal-400">${icon('clip', 'w-3.5 h-3.5')}</span>` : ''}
-              ${Number(s.failed || 0) > 0 ? `<span title="${s.failed} failed delivery(s)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 text-[10px] font-bold">${icon('sync', 'w-3 h-3')} ${s.failed} failed</span>` : ''}
-              ${Number(s.alerts || 0) > 0 ? `<span title="${s.alerts} alert flag(s)" class="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-900/50 text-amber-700 dark:text-amber-300 text-[10px] font-bold">${icon('alert', 'w-3 h-3')} ${s.alerts}</span>` : ''}
-            </div>
-            <div class="mt-1 flex items-center gap-2 text-[11px] text-slate-400">
-              <span class="truncate">${escapeHtml(f.sender_label)}</span>
-              <span>·</span>
-              <span>${(f.questions || []).length}Q</span>
-              <span class="hidden sm:inline">·</span>
-              <span class="hidden sm:inline font-mono">${escapeHtml(f.short_code)}</span>
-            </div>
-            <div class="mt-2.5 flex items-center gap-2.5">
-              <div class="flex-1 h-1.5 rounded-full bg-slate-100 dark:bg-neutral-900 overflow-hidden max-w-sm">
-                <div class="h-full rounded-full bg-emerald-500 transition-all" style="width:${pct}%"></div>
-              </div>
-              <span class="text-[11px] font-bold text-slate-500 dark:text-neutral-400 whitespace-nowrap">${done}/${total} · ${pct}%</span>
-            </div>
-          </div>
-          <div class="flex items-center gap-1.5 shrink-0">
-            <a href="#/forms/${encodeURIComponent(f.id)}/edit" title="${f.status === 'draft' ? 'Edit Draft' : 'Edit Form'}" aria-label="Edit form"
-              class="p-2.5 sm:px-2.5 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
-              ${icon('edit', 'w-4 h-4')}
-              <span class="hidden md:inline">Edit</span>
-            </a>
-            <button type="button" data-quick-send="${escapeHtml(f.id)}" title="1-Click Send via WhatsApp" aria-label="Send form"
-              class="p-2.5 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
-              ${icon('send', 'w-4 h-4')}
-              <span class="hidden sm:inline">Send</span>
-            </button>
-            <a href="#/forms/${encodeURIComponent(f.id)}" title="Open Analytics" aria-label="Open Analytics"
-              class="p-2.5 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1 transition-colors">
-              ${icon('chart', 'w-4 h-4')}
-              <span class="hidden sm:inline">View</span>
-            </a>
-          </div>
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  listEl.querySelectorAll('[data-quick-send]').forEach((btn) => {
-    btn.addEventListener('click', () => openSendFormModal(btn.getAttribute('data-quick-send'), () => renderDashboardList(container)));
-  });
+  lastFp = buildFormsListFingerprint(res.forms);
+  paintDashboardList(res.forms || []);
+  AppState.silentRefresh = silentRefreshList;
 }
 
 export function openShareWaLinkModal({ title, shortCode, caregiverStartLink, summaryNote = '' }) {
@@ -332,7 +375,16 @@ export async function renderFormAnalytics(container, formId) {
     return;
   }
 
-  const { form, funnel, sessions, chainTipHash, caregiverStartLink } = res;
+  let form = res.form;
+  let funnel = res.funnel;
+  let sessions = res.sessions || [];
+  let chainTipHash = res.chainTipHash || '';
+  const caregiverStartLink = res.caregiverStartLink || '';
+  let lastFingerprint = buildAnalyticsFingerprint(res);
+  let lastSessionStamps = new Map(sessions.map((s) => [s.id, `${s.status}|${s.updated_at}|${JSON.stringify(s.answers || {})}`]));
+  let recentlyUpdatedIds = new Set();
+  let syncInFlight = false;
+
   let statusFilter = 'all';
   let searchQuery = '';
   let chartFilter = null; // { metric, value, label }
@@ -340,12 +392,19 @@ export async function renderFormAnalytics(container, formId) {
   let sortDir = null; // 'asc' | 'desc' | null
   let customizeMode = false;
 
-  const pendingCount = funnel.queued + funnel.sent + funnel.delivered + funnel.read + funnel.in_progress;
-  const issueCount = funnel.declined + funnel.failed;
-  const questions = Array.isArray(form.questions) ? form.questions : [];
-  const qById = new Map(questions.map((q) => [q.id, q]));
-  const totalCols = 5 + questions.length;
+  let questions = Array.isArray(form.questions) ? form.questions : [];
+  let qById = new Map(questions.map((q) => [q.id, q]));
+  let totalCols = 5 + questions.length;
   let dashLayout = loadDashboardLayout(formId, questions);
+
+  const getKpiMetrics = () => ({
+    all: funnel.total,
+    pending: funnel.queued + funnel.sent + funnel.delivered + funnel.read + funnel.in_progress,
+    completed: funnel.completed,
+    failed: funnel.declined + funnel.failed,
+    alerts: funnel.alerts
+  });
+  const initKpis = getKpiMetrics();
 
   const STATUS_RANK = {
     completed: 1,
@@ -395,12 +454,7 @@ export async function renderFormAnalytics(container, formId) {
           class="p-2 sm:px-3 sm:py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('send', 'w-4 h-4')} <span class="hidden sm:inline">Send</span>
         </button>
-        ${funnel.failed > 0 ? `
-          <button id="btn-retry-failed" type="button" title="Retry ${funnel.failed} Failed Attempt(s)" aria-label="Retry Failed"
-            class="p-2 sm:px-3 sm:py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
-            ${icon('sync', 'w-4 h-4')} <span class="hidden sm:inline">Retry (${funnel.failed})</span>
-          </button>
-        ` : ''}
+        <span id="retry-btn-slot" class="inline-flex"></span>
         <button id="btn-remind-non" type="button" title="Remind Non-Responders" aria-label="Remind"
           class="p-2 sm:px-3 sm:py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('bell', 'w-4 h-4')} <span class="hidden sm:inline">Remind</span>
@@ -425,15 +479,15 @@ export async function renderFormAnalytics(container, formId) {
     <!-- Clickable 5-Metric KPI Strip (Toggleable via Customize) -->
     <div id="dash-kpi-strip" class="grid grid-cols-5 gap-2 mb-4 ${dashLayout.showKpis ? '' : 'hidden'}">
       ${[
-        ['all', 'Total', funnel.total, 'text-slate-900 dark:text-white'],
-        ['pending', 'Pending', pendingCount, 'text-sky-600 dark:text-sky-400'],
-        ['completed', 'Done', funnel.completed, 'text-emerald-600 dark:text-emerald-400'],
-        ['failed', 'Decl/Fail', issueCount, 'text-rose-600 dark:text-rose-400'],
-        ['alerts', 'Alerts', funnel.alerts, 'text-amber-600 dark:text-amber-400']
+        ['all', 'Total', initKpis.all, 'text-slate-900 dark:text-white'],
+        ['pending', 'Pending', initKpis.pending, 'text-sky-600 dark:text-sky-400'],
+        ['completed', 'Done', initKpis.completed, 'text-emerald-600 dark:text-emerald-400'],
+        ['failed', 'Decl/Fail', initKpis.failed, 'text-rose-600 dark:text-rose-400'],
+        ['alerts', 'Alerts', initKpis.alerts, 'text-amber-600 dark:text-amber-400']
       ].map(([fKey, lbl, val, cls]) => `
         <button type="button" data-kpi-filter="${fKey}" title="Filter table by ${lbl}"
           class="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 hover:border-emerald-500/60 text-center transition-colors cursor-pointer">
-          <div class="text-base sm:text-xl font-extrabold leading-none ${cls}">${val}</div>
+          <div data-kpi-val="${fKey}" class="text-base sm:text-xl font-extrabold leading-none ${cls}">${val}</div>
           <div class="mt-1 text-[10px] font-bold uppercase text-slate-400 truncate">${lbl}</div>
         </button>
       `).join('')}
@@ -471,11 +525,9 @@ export async function renderFormAnalytics(container, formId) {
       </div>
     </div>
 
-    ${chainTipHash ? `
-      <div class="mt-3 flex items-center gap-1.5 text-[10px] text-slate-400 font-mono truncate" title="${escapeHtml(chainTipHash)}">
-        ${icon('shield', 'w-3.5 h-3.5 text-emerald-500')} <span class="truncate">${escapeHtml(chainTipHash)}</span>
-      </div>
-    ` : ''}
+    <div id="analytics-chain-wrap" class="mt-3 flex items-center gap-1.5 text-[10px] text-slate-400 font-mono truncate ${chainTipHash ? '' : 'hidden'}" title="${escapeHtml(chainTipHash)}">
+      ${icon('shield', 'w-3.5 h-3.5 text-emerald-500')} <span id="analytics-chain-hash" class="truncate">${escapeHtml(chainTipHash)}</span>
+    </div>
   `;
 
   function getSortLabel(colKey) {
@@ -742,8 +794,12 @@ export async function renderFormAnalytics(container, formId) {
         return `<td class="px-3.5 py-2.5 max-w-[200px] truncate font-medium" title="${escapeHtml(label)}">${escapeHtml(label)}</td>`;
       }).join('');
 
+      const rowHighlight = recentlyUpdatedIds.has(s.id)
+        ? 'bg-emerald-50/70 dark:bg-emerald-950/35 transition-colors duration-700'
+        : 'hover:bg-slate-50/70 dark:hover:bg-neutral-900/60 transition-colors duration-700';
+
       return `
-        <tr class="hover:bg-slate-50/70 dark:hover:bg-neutral-900/60">
+        <tr class="${rowHighlight}">
           <td class="px-3.5 py-2.5 whitespace-nowrap">
             <div class="font-bold">${escapeHtml(s.student_name)}</div>
           </td>
@@ -803,7 +859,7 @@ export async function renderFormAnalytics(container, formId) {
           } else {
             showToast(`Retried delivery for ${stuName}.`, 'success');
           }
-          await renderFormAnalytics(container, formId);
+          await silentRefreshAnalytics({ force: true });
         } else {
           b.disabled = false;
           showToast(r.error || 'Retry failed', 'error');
@@ -850,10 +906,123 @@ export async function renderFormAnalytics(container, formId) {
     });
   }
 
+  function renderRetryButtonSlot() {
+    const slot = document.getElementById('retry-btn-slot');
+    if (!slot) return;
+    if (funnel.failed > 0) {
+      slot.innerHTML = `
+        <button id="btn-retry-failed" type="button" title="Retry ${funnel.failed} Failed Attempt(s)" aria-label="Retry Failed"
+          class="p-2 sm:px-3 sm:py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          ${icon('sync', 'w-4 h-4')} <span class="hidden sm:inline">Retry (${funnel.failed})</span>
+        </button>
+      `;
+      slot.querySelector('#btn-retry-failed')?.addEventListener('click', async () => {
+        const ok = await customConfirm(
+          'Retry All Failed Attempts',
+          `Re-queue and retry WhatsApp delivery for all ${funnel.failed} failed recipient(s) on "${form.title}"?`,
+          `Retry ${funnel.failed} Failed`
+        );
+        if (!ok) return;
+        const btn = slot.querySelector('#btn-retry-failed');
+        btn.disabled = true;
+        const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/retry-failed`, { method: 'POST', body: {} });
+        if (r.ok) {
+          LiveSync.emit('forms', { formId });
+          const sentNow = r.drainResult?.sent || 0;
+          const failedAgain = r.drainResult?.failed || 0;
+          if (failedAgain > 0 && sentNow === 0) {
+            showToast(`Retried ${r.retriedCount} session(s) — ${failedAgain} failed again (hover error text on row for Meta reason).`, 'warning', 5000);
+          } else if (failedAgain > 0) {
+            showToast(`Retried ${r.retriedCount}: ${sentNow} sent, ${failedAgain} failed again.`, 'warning', 5000);
+          } else {
+            showToast(`Retried ${r.retriedCount} failed session(s) cleanly.`, 'success', 4000);
+          }
+          await silentRefreshAnalytics({ force: true });
+        } else {
+          btn.disabled = false;
+          showToast(r.error || 'Retry failed', 'error');
+        }
+      });
+    } else {
+      slot.innerHTML = '';
+    }
+  }
+
+  function patchKpiNumbers() {
+    const m = getKpiMetrics();
+    for (const [k, val] of Object.entries(m)) {
+      const el = document.querySelector(`[data-kpi-val="${k}"]`);
+      if (el && el.textContent !== String(val)) {
+        el.textContent = String(val);
+      }
+    }
+  }
+
+  async function silentRefreshAnalytics({ force = false } = {}) {
+    if (syncInFlight || AppState.activeView !== 'form-detail' || AppState.activeFormId !== formId) return;
+    syncInFlight = true;
+    try {
+      const next = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/dashboard`);
+      if (!next.ok || AppState.activeView !== 'form-detail' || AppState.activeFormId !== formId) return;
+      const nextFp = buildAnalyticsFingerprint(next);
+      if (!force && nextFp === lastFingerprint) return;
+
+      const prevQKey = questions.map((q) => `${q.id}:${q.shortLabel}`).join('|');
+      const nextSessions = next.sessions || [];
+      const changedIds = new Set();
+      const nextStamps = new Map();
+      for (const s of nextSessions) {
+        const st = `${s.status}|${s.updated_at}|${JSON.stringify(s.answers || {})}`;
+        nextStamps.set(s.id, st);
+        if (lastSessionStamps.get(s.id) !== st) changedIds.add(s.id);
+      }
+
+      lastFingerprint = nextFp;
+      lastSessionStamps = nextStamps;
+      recentlyUpdatedIds = changedIds;
+      form = next.form;
+      funnel = next.funnel;
+      sessions = nextSessions;
+      chainTipHash = next.chainTipHash || '';
+      questions = Array.isArray(form.questions) ? form.questions : [];
+      qById = new Map(questions.map((q) => [q.id, q]));
+      totalCols = 5 + questions.length;
+
+      patchKpiNumbers();
+      renderRetryButtonSlot();
+      if (questions.map((q) => `${q.id}:${q.shortLabel}`).join('|') !== prevQKey) {
+        renderTableHeader();
+      }
+      refreshVizStudio();
+      renderRows();
+
+      const chainWrap = document.getElementById('analytics-chain-wrap');
+      const chainEl = document.getElementById('analytics-chain-hash');
+      if (chainWrap && chainEl) {
+        chainWrap.classList.toggle('hidden', !chainTipHash);
+        chainWrap.title = chainTipHash;
+        chainEl.textContent = chainTipHash;
+      }
+
+      if (changedIds.size > 0) {
+        setTimeout(() => {
+          recentlyUpdatedIds = new Set();
+          if (AppState.activeView === 'form-detail' && AppState.activeFormId === formId) {
+            renderRows();
+          }
+        }, 2200);
+      }
+    } finally {
+      syncInFlight = false;
+    }
+  }
+
+  renderRetryButtonSlot();
   renderTableHeader();
   renderActiveChips();
   refreshVizStudio();
   renderRows();
+  AppState.silentRefresh = silentRefreshAnalytics;
 
   document.getElementById('btn-customize-dash')?.addEventListener('click', () => {
     customizeMode = !customizeMode;
@@ -885,35 +1054,7 @@ export async function renderFormAnalytics(container, formId) {
     renderRows();
   });
 
-  document.getElementById('btn-send-more')?.addEventListener('click', () => openSendFormModal(formId, () => renderFormAnalytics(container, formId)));
-
-  document.getElementById('btn-retry-failed')?.addEventListener('click', async () => {
-    const ok = await customConfirm(
-      'Retry All Failed Attempts',
-      `Re-queue and retry WhatsApp delivery for all ${funnel.failed} failed recipient(s) on "${form.title}"?`,
-      `Retry ${funnel.failed} Failed`
-    );
-    if (!ok) return;
-    const btn = document.getElementById('btn-retry-failed');
-    btn.disabled = true;
-    const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/retry-failed`, { method: 'POST', body: {} });
-    if (r.ok) {
-      LiveSync.emit('forms', { formId });
-      const sentNow = r.drainResult?.sent || 0;
-      const failedAgain = r.drainResult?.failed || 0;
-      if (failedAgain > 0 && sentNow === 0) {
-        showToast(`Retried ${r.retriedCount} session(s) — ${failedAgain} failed again (hover error text on row for Meta reason).`, 'warning', 5000);
-      } else if (failedAgain > 0) {
-        showToast(`Retried ${r.retriedCount}: ${sentNow} sent, ${failedAgain} failed again.`, 'warning', 5000);
-      } else {
-        showToast(`Retried ${r.retriedCount} failed session(s) cleanly.`, 'success', 4000);
-      }
-      await renderFormAnalytics(container, formId);
-    } else {
-      btn.disabled = false;
-      showToast(r.error || 'Retry failed', 'error');
-    }
-  });
+  document.getElementById('btn-send-more')?.addEventListener('click', () => openSendFormModal(formId, () => silentRefreshAnalytics({ force: true })));
 
   document.getElementById('btn-remind-non')?.addEventListener('click', async () => {
     const promptMsg = form.dispatch_mode === 'caregiver_link'

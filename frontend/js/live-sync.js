@@ -1,10 +1,10 @@
-// WebSocket Live Presence & Adaptive Polling Fallback (AI Studio WS <-> GitHub Pages Polling)
+// WebSocket Live Presence + Silent Background Auto-Sync (AI Studio WS <-> GitHub Pages)
 
 import { getClientId, isStaticGithubHost } from './api.js';
 
 let ws = null;
 let reconnectTimer = null;
-let pollTimer = null;
+let dataSyncTimer = null;
 let onDeltaCallback = null;
 let currentView = 'dashboard';
 let isWsConnected = false;
@@ -24,46 +24,45 @@ function updatePresencePill(count, mode = 'live') {
   if (mode === 'live') {
     const n = Math.max(1, Number(count || 1));
     txt.textContent = String(n);
-    pill.title = `${n} live session${n > 1 ? 's' : ''} connected`;
+    pill.title = `${n} live session${n > 1 ? 's' : ''} connected · auto-sync active`;
   } else {
     txt.textContent = 'Sync';
-    pill.title = 'Auto-sync polling active';
+    pill.title = 'Silent auto-sync active';
   }
 }
 
-function startFallbackPolling() {
-  if (pollTimer) return;
-  updatePresencePill(1, 'poll');
-  pollTimer = setInterval(() => {
+// Always-on lightweight silent check (every 5s while tab visible) so inbound
+// WhatsApp webhook replies on Cloudflare Worker appear automatically without full-page reloads.
+function startSilentDataSync() {
+  if (dataSyncTimer) return;
+  dataSyncTimer = setInterval(() => {
     if (document.visibilityState !== 'visible') return;
     if (typeof onDeltaCallback === 'function') onDeltaCallback('poll');
-  }, 15000);
+  }, 5000);
 }
 
-function stopFallbackPolling() {
-  if (pollTimer) {
-    clearInterval(pollTimer);
-    pollTimer = null;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && typeof onDeltaCallback === 'function') {
+    onDeltaCallback('poll');
   }
-}
+});
 
 function connectWs() {
   const url = getWsUrl();
   if (!url) {
-    startFallbackPolling();
+    updatePresencePill(1, 'poll');
     return;
   }
 
   try {
     ws = new WebSocket(url);
   } catch {
-    startFallbackPolling();
+    updatePresencePill(1, 'poll');
     return;
   }
 
   ws.addEventListener('open', () => {
     isWsConnected = true;
-    stopFallbackPolling();
     ws.send(JSON.stringify({
       type: 'presence:join',
       clientId: getClientId(),
@@ -86,7 +85,7 @@ function connectWs() {
 
   ws.addEventListener('close', () => {
     isWsConnected = false;
-    startFallbackPolling();
+    updatePresencePill(1, 'poll');
     if (reconnectTimer) clearTimeout(reconnectTimer);
     reconnectTimer = setTimeout(connectWs, 8000);
   });
@@ -107,6 +106,7 @@ window.addEventListener('pagehide', () => {
 export const LiveSync = {
   init(onDelta) {
     onDeltaCallback = onDelta;
+    startSilentDataSync();
     connectWs();
   },
   setView(viewName) {
