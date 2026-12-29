@@ -560,11 +560,15 @@ function getApplicableQuestions(questions, answers) {
   });
 }
 
-function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx, applicableQuestions, totalMaxQuestions = 0) {
+function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx, applicableQuestions, allQuestions = null, introNote = '') {
   const q = applicableQuestions[qIdx];
   const to = toPhone.replace(/^\+/, '');
-  const maxTotal = Math.max(Number(totalMaxQuestions || 0), applicableQuestions.length);
-  const header = `*(${qIdx + 1}/${maxTotal}) ${form.title}*\n_${form.sender_label} • For: ${studentName}_\n\n`;
+  const list = Array.isArray(allQuestions) ? allQuestions : null;
+  const maxTotal = list ? Math.max(list.length, applicableQuestions.length) : Math.max(Number(allQuestions || 0), applicableQuestions.length);
+  const posInForm = list ? list.findIndex((x) => x.id === q.id) : -1;
+  const displayNum = posInForm >= 0 ? posInForm + 1 : qIdx + 1;
+  const notePrefix = introNote ? `${introNote}\n\n` : '';
+  const header = `${notePrefix}*(${displayNum}/${maxTotal}) ${form.title}*\n_${form.sender_label} • For: ${studentName}_\n\n`;
   const helpHint = q.helpText ? `\n_${q.helpText}_` : '';
   const bodyText = `${header}${q.prompt}${helpHint}`.slice(0, 1020);
   const options = Array.isArray(q.options) ? q.options : [];
@@ -625,14 +629,37 @@ function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx,
   };
 }
 
+function sanitizeAnswersForFlow(questions, rawAnswers) {
+  const raw = rawAnswers && typeof rawAnswers === 'object' ? rawAnswers : {};
+  const base = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (k.startsWith('__')) continue;
+    if (v === undefined || v === null || v === '') continue;
+    if (typeof v === 'object' && v.skipped) continue;
+    base[k] = v;
+  }
+  // Iteratively prune any answer whose conditional showIf is no longer satisfied
+  let changed = true;
+  while (changed) {
+    changed = false;
+    const appIds = new Set(getApplicableQuestions(questions, base).map((q) => q.id));
+    for (const k of Object.keys(base)) {
+      if (!appIds.has(k)) {
+        delete base[k];
+        changed = true;
+      }
+    }
+  }
+  return base;
+}
+
 function fillSkippedAnswersWithNA(questions, rawAnswers) {
-  const answers = rawAnswers && typeof rawAnswers === 'object' ? { ...rawAnswers } : {};
+  const answers = sanitizeAnswersForFlow(questions, rawAnswers);
   const applicableIds = new Set(getApplicableQuestions(questions, answers).map((q) => q.id));
   const filled = {};
   for (const q of questions) {
     const a = answers[q.id];
-    const hasAnswer = a !== undefined && a !== null && a !== '' && !(typeof a === 'object' && a.skipped);
-    if (applicableIds.has(q.id) && hasAnswer) {
+    if (applicableIds.has(q.id) && a !== undefined && a !== null && a !== '') {
       filled[q.id] = a;
     } else {
       filled[q.id] = { label: 'NA', value: 'NA', skipped: true };
@@ -888,6 +915,94 @@ function formClosedMessage(title, senderLabel) {
   return `🔒 *${title}* is currently closed and is no longer accepting new responses or edits. Please contact ${senderLabel || 'the school office'} if you need assistance.`;
 }
 
+async function sendEditPickerMenu(env, caregiverPhone, session) {
+  const questions = safeJsonParse(session.questions_json, []);
+  const cleanAnswers = sanitizeAnswersForFlow(questions, safeJsonParse(session.answers_json, {}));
+  const applicable = getApplicableQuestions(questions, cleanAnswers);
+  const to = caregiverPhone.replace(/^\+/, '');
+
+  if (applicable.length === 0) {
+    await sendWhatsAppMessage(env, {
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: `✏️ *${session.title}* (${session.student_name})\n\nTap *Restart Form* to answer from Question 1.` },
+        action: {
+          buttons: [{ type: 'reply', reply: { id: `cmd:restart:${session.id}`, title: 'Restart Form' } }]
+        }
+      }
+    });
+    return;
+  }
+
+  // Senior-friendly 1–2 question flow: direct buttons (no dropdown menu needed!)
+  if (applicable.length <= 2) {
+    const lines = applicable.map((q) => {
+      const num = questions.findIndex((x) => x.id === q.id) + 1;
+      const a = cleanAnswers[q.id];
+      const val = a ? (typeof a === 'object' ? (a.label || a.value || '') : String(a)) : 'Not answered';
+      return `${num}. *${q.shortLabel || q.prompt.slice(0, 26)}:* ${val}`;
+    });
+    const buttons = applicable.map((q) => {
+      const num = questions.findIndex((x) => x.id === q.id) + 1;
+      return {
+        type: 'reply',
+        reply: { id: `cmd:editq:${session.id}:${q.id}`, title: `Change Q${num}` }
+      };
+    });
+    buttons.push({
+      type: 'reply',
+      reply: { id: `cmd:restart:${session.id}`, title: 'Restart Form' }
+    });
+
+    await sendWhatsAppMessage(env, {
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: {
+          text: `✏️ *Which answer do you want to change?*\n*${session.title}* (${session.student_name})\n\n${lines.join('\n')}`.slice(0, 1020)
+        },
+        action: { buttons }
+      }
+    });
+    return;
+  }
+
+  // 3+ applicable questions: clean WhatsApp interactive list showing current answer + Restart option
+  const rows = applicable.slice(0, 9).map((q) => {
+    const num = questions.findIndex((x) => x.id === q.id) + 1;
+    const a = cleanAnswers[q.id];
+    const val = a ? (typeof a === 'object' ? (a.label || a.value || '') : String(a)) : 'Not answered';
+    return {
+      id: `cmd:editq:${session.id}:${q.id}`,
+      title: `Q${num}. ${String(q.shortLabel || q.prompt || '').slice(0, 19)}`.slice(0, 24),
+      description: `Now: ${String(val).slice(0, 65)}`
+    };
+  });
+  rows.push({
+    id: `cmd:restart:${session.id}`,
+    title: 'Restart Whole Form',
+    description: 'Start again from Question 1'
+  });
+
+  await sendWhatsAppMessage(env, {
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'list',
+      body: {
+        text: `✏️ *Which answer do you want to change?*\n*${session.title}* (${session.student_name})\n\nTap *Choose Question* below.`
+      },
+      action: {
+        button: 'Choose Question',
+        sections: [{ title: 'Questions You Can Edit', rows }]
+      }
+    }
+  });
+}
+
 async function sendSubmittedWithEditOption(env, caregiverPhone, session) {
   const questions = safeJsonParse(session.questions_json, []);
   const answers = safeJsonParse(session.answers_json, {});
@@ -997,7 +1112,7 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
   }
 
   const qIdx = Math.min(session.current_q_idx || 0, applicable.length - 1);
-  const payload = buildQuestionWhatsAppPayload(caregiverPhone, session, session.student_name, session, qIdx, applicable, questions.length);
+  const payload = buildQuestionWhatsAppPayload(caregiverPhone, session, session.student_name, session, qIdx, applicable, questions);
   const qRes = await sendWhatsAppMessage(env, payload);
   await syncSessionToOutbox(env, sessionId);
   return { docRes, qRes };
@@ -1362,6 +1477,31 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     const isReedit = buttonPayload.startsWith('cmd:reedit:');
     const sid = buttonPayload.slice(isReedit ? 'cmd:reedit:'.length : 'cmd:edit:'.length);
     const sRow = await env.DB.prepare(
+      `SELECT s.*, st.full_name AS student_name, f.status AS form_status, f.title, f.sender_label, f.questions_json
+       FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
+       WHERE s.id = ? AND s.caregiver_phone = ?`
+    ).bind(sid, caregiverPhone).first();
+    if (!sRow) return;
+    if (sRow.form_status !== 'active') {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: formClosedMessage(sRow.title, sRow.sender_label) }
+      });
+      return;
+    }
+    if (sRow.status === 'superseded' || await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id)) {
+      await startOrResumeSession(env, sid, caregiverPhone, false);
+      return;
+    }
+    // Show senior-friendly question picker WITHOUT erasing saved answers yet
+    await sendEditPickerMenu(env, caregiverPhone, sRow);
+    return;
+  }
+
+  if (buttonPayload.startsWith('cmd:restart:')) {
+    const sid = buttonPayload.slice('cmd:restart:'.length);
+    const sRow = await env.DB.prepare(
       `SELECT s.id, s.form_id, s.student_id, s.status, s.answers_json, f.status AS form_status, f.title, f.sender_label
        FROM sessions s JOIN forms f ON f.id = s.form_id
        WHERE s.id = ? AND s.caregiver_phone = ?`
@@ -1375,33 +1515,96 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       });
       return;
     }
-    if (sRow.status === 'superseded') {
+    if (sRow.status === 'superseded' || await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id)) {
       await startOrResumeSession(env, sid, caregiverPhone, false);
       return;
     }
-    const sibDone = await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id);
-    if (!sibDone) {
-      const wasSubmitted = sRow.status === 'completed' || sRow.status === 'declined';
-      if (wasSubmitted) {
-        await recordAuditEvent(env, {
-          wamid,
-          caregiver_phone: caregiverPhone,
-          student_id: sRow.student_id,
-          form_id: sRow.form_id,
-          session_id: sRow.id,
-          action: 'RESPONSE_EDIT_STARTED',
-          value_text: `Previous answers: ${sRow.answers_json || '{}'}`
-        });
-      }
-      await env.DB.prepare(
-        `UPDATE sessions
-         SET current_q_idx = 0, answers_json = '{}', status = 'in_progress',
-             consent_outcome = '', has_alert_flag = 0, alert_summary = '', updated_at = ?
-         WHERE id = ? AND caregiver_phone = ? AND status != 'superseded'`
-      ).bind(ts, sid, caregiverPhone).run();
-      await syncSessionToOutbox(env, sid);
+    if (sRow.status === 'completed' || sRow.status === 'declined') {
+      await recordAuditEvent(env, {
+        wamid,
+        caregiver_phone: caregiverPhone,
+        student_id: sRow.student_id,
+        form_id: sRow.form_id,
+        session_id: sRow.id,
+        action: 'RESPONSE_EDIT_STARTED',
+        value_text: `Restarted whole form. Previous answers: ${sRow.answers_json || '{}'}`
+      });
     }
+    await env.DB.prepare(
+      `UPDATE sessions
+       SET current_q_idx = 0, answers_json = '{}', status = 'in_progress',
+           consent_outcome = '', has_alert_flag = 0, alert_summary = '', updated_at = ?
+       WHERE id = ? AND caregiver_phone = ? AND status != 'superseded'`
+    ).bind(ts, sid, caregiverPhone).run();
+    await syncSessionToOutbox(env, sid);
     await startOrResumeSession(env, sid, caregiverPhone, false);
+    return;
+  }
+
+  if (buttonPayload.startsWith('cmd:editq:')) {
+    const rest = buttonPayload.slice('cmd:editq:'.length);
+    const sepIdx = rest.indexOf(':');
+    const sid = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest;
+    const targetQId = sepIdx >= 0 ? rest.slice(sepIdx + 1) : '';
+    const sRow = await env.DB.prepare(
+      `SELECT s.*, st.full_name AS student_name, f.status AS form_status, f.title, f.sender_label, f.questions_json
+       FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
+       WHERE s.id = ? AND s.caregiver_phone = ?`
+    ).bind(sid, caregiverPhone).first();
+    if (!sRow) return;
+    if (sRow.form_status !== 'active') {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: formClosedMessage(sRow.title, sRow.sender_label) }
+      });
+      return;
+    }
+    if (sRow.status === 'superseded' || await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id)) {
+      await startOrResumeSession(env, sid, caregiverPhone, false);
+      return;
+    }
+
+    const qs = safeJsonParse(sRow.questions_json, []);
+    const clean = sanitizeAnswersForFlow(qs, safeJsonParse(sRow.answers_json, {}));
+    const app = getApplicableQuestions(qs, clean);
+    const targetIdx = app.findIndex((q) => q.id === targetQId);
+    if (targetIdx < 0) {
+      await sendEditPickerMenu(env, caregiverPhone, sRow);
+      return;
+    }
+
+    if (sRow.status === 'completed' || sRow.status === 'declined') {
+      await recordAuditEvent(env, {
+        wamid,
+        caregiver_phone: caregiverPhone,
+        student_id: sRow.student_id,
+        form_id: sRow.form_id,
+        session_id: sRow.id,
+        action: 'RESPONSE_EDIT_STARTED',
+        question_id: targetQId,
+        value_text: `Single-question edit (${targetQId}). Previous answers: ${sRow.answers_json || '{}'}`
+      });
+    }
+
+    // Pause any other active session for this caregiver so replies route cleanly
+    await env.DB.prepare(
+      `UPDATE sessions SET status = 'queued', updated_at = ?
+       WHERE caregiver_phone = ? AND id != ? AND status IN ('in_progress', 'awaiting_confirmation')`
+    ).bind(ts, caregiverPhone, sid).run();
+
+    const nextAnswers = { ...clean, __editSingle: true };
+    await env.DB.prepare(
+      `UPDATE sessions
+       SET current_q_idx = ?, answers_json = ?, status = 'in_progress', window_expires_at = ?, updated_at = ?
+       WHERE id = ? AND caregiver_phone = ? AND status != 'superseded'`
+    ).bind(targetIdx, JSON.stringify(nextAnswers), ts + 86400, ts, sid, caregiverPhone).run();
+    await syncSessionToOutbox(env, sid);
+
+    await sendWhatsAppMessage(
+      env,
+      buildQuestionWhatsAppPayload(caregiverPhone, sRow, sRow.student_name, sRow, targetIdx, app, qs, '✏️ *Updating your answer:*')
+    );
     return;
   }
 
@@ -1511,7 +1714,7 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       type: 'text',
       text: { body: '⚠️ That button is from an earlier question. Please answer the current question below:' }
     });
-    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable, questions.length));
+    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable, questions));
     return;
   }
 
@@ -1537,7 +1740,7 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
         type: 'text',
         text: { body: 'Please tap one of the options provided below (or reply FILE to view the reference document).' }
       });
-      await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable, questions.length));
+      await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, activeSession.current_q_idx, applicable, questions));
       return;
     }
   } else if (currentQ.type === 'number') {
@@ -1588,8 +1791,11 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     answerRecord = { label: textBody, value: textBody };
   }
 
-  // Save answer and advance FSM
+  // Save answer and advance FSM (with conditional-branching support for targeted single-question edits)
+  const isSingleEdit = Boolean(answers.__editSingle);
   answers[currentQ.id] = answerRecord;
+  const cleanAnswers = sanitizeAnswersForFlow(questions, answers);
+
   await recordAuditEvent(env, {
     wamid,
     caregiver_phone: caregiverPhone,
@@ -1602,22 +1808,58 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     file_sha256: activeSession.file_sha256 || ''
   });
 
-  // Recompute applicable questions (branching may reveal or skip subsequent questions)
-  const nextApplicable = getApplicableQuestions(questions, answers);
+  // Recompute applicable questions (branching may reveal new follow-ups or prune now-hidden answers)
+  const nextApplicable = getApplicableQuestions(questions, cleanAnswers);
   const currentPosInNew = nextApplicable.findIndex((q) => q.id === currentQ.id);
-  const nextIdx = currentPosInNew >= 0 ? currentPosInNew + 1 : (activeSession.current_q_idx + 1);
 
-  if (nextIdx < nextApplicable.length) {
-    await env.DB.prepare(
-      `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'in_progress', last_wamid = ?, updated_at = ? WHERE id = ?`
-    ).bind(JSON.stringify(answers), nextIdx, wamid, ts, activeSession.id).run();
-    await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, nextIdx, nextApplicable, questions.length));
+  if (isSingleEdit) {
+    // Find first newly revealed / unanswered applicable question (preferring those after currentQ)
+    let missingIdx = -1;
+    for (let i = Math.max(0, currentPosInNew + 1); i < nextApplicable.length; i++) {
+      if (!cleanAnswers[nextApplicable[i].id]) { missingIdx = i; break; }
+    }
+    if (missingIdx < 0) {
+      missingIdx = nextApplicable.findIndex((q) => !cleanAnswers[q.id]);
+    }
+    if (missingIdx >= 0) {
+      const nextStored = { ...cleanAnswers, __editSingle: true };
+      await env.DB.prepare(
+        `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'in_progress', last_wamid = ?, updated_at = ? WHERE id = ?`
+      ).bind(JSON.stringify(nextStored), missingIdx, wamid, ts, activeSession.id).run();
+      await sendWhatsAppMessage(
+        env,
+        buildQuestionWhatsAppPayload(
+          caregiverPhone,
+          activeSession,
+          activeSession.student_name,
+          activeSession,
+          missingIdx,
+          nextApplicable,
+          questions,
+          '👉 *Based on your new answer, please answer this question too:*'
+        )
+      );
+    } else {
+      const filledAnswers = fillSkippedAnswersWithNA(questions, cleanAnswers);
+      await env.DB.prepare(
+        `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'awaiting_confirmation', last_wamid = ?, updated_at = ? WHERE id = ?`
+      ).bind(JSON.stringify(filledAnswers), nextApplicable.length, wamid, ts, activeSession.id).run();
+      await sendWhatsAppMessage(env, buildConfirmSummaryPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, questions, filledAnswers));
+    }
   } else {
-    const filledAnswers = fillSkippedAnswersWithNA(questions, answers);
-    await env.DB.prepare(
-      `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'awaiting_confirmation', last_wamid = ?, updated_at = ? WHERE id = ?`
-    ).bind(JSON.stringify(filledAnswers), nextIdx, wamid, ts, activeSession.id).run();
-    await sendWhatsAppMessage(env, buildConfirmSummaryPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, questions, filledAnswers));
+    const nextIdx = currentPosInNew >= 0 ? currentPosInNew + 1 : (activeSession.current_q_idx + 1);
+    if (nextIdx < nextApplicable.length) {
+      await env.DB.prepare(
+        `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'in_progress', last_wamid = ?, updated_at = ? WHERE id = ?`
+      ).bind(JSON.stringify(cleanAnswers), nextIdx, wamid, ts, activeSession.id).run();
+      await sendWhatsAppMessage(env, buildQuestionWhatsAppPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, nextIdx, nextApplicable, questions));
+    } else {
+      const filledAnswers = fillSkippedAnswersWithNA(questions, cleanAnswers);
+      await env.DB.prepare(
+        `UPDATE sessions SET answers_json = ?, current_q_idx = ?, status = 'awaiting_confirmation', last_wamid = ?, updated_at = ? WHERE id = ?`
+      ).bind(JSON.stringify(filledAnswers), nextIdx, wamid, ts, activeSession.id).run();
+      await sendWhatsAppMessage(env, buildConfirmSummaryPayload(caregiverPhone, activeSession, activeSession.student_name, activeSession, questions, filledAnswers));
+    }
   }
 
   await syncSessionToOutbox(env, activeSession.id);
