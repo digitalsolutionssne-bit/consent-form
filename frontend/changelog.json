@@ -1,0 +1,53 @@
+{
+  "latestVersion": "2026.12.30-1",
+  "releases": [
+    {
+      "version": "2026.12.30-1",
+      "date": "30 Dec 2026",
+      "headline": "Easier Form Sharing, Excel People Upload & Organised Forms List",
+      "intro": "Here is a quick look at what is new and how to use the latest tools.",
+      "items": [
+        {
+          "title": "Edit & Auto-Save Parent Messages (with School Default)",
+          "summary": "Before copying a WhatsApp link message for parents, you can now edit the wording directly in the popup and your changes save automatically for that form. Admins can also customize the default message for all forms under Settings.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-30-share-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-30-share-mobile.mp4",
+            "caption": "Editing a form's parent message & setting the default template in Settings"
+          }
+        },
+        {
+          "title": "Optional Auto-Close Date & Time + Direct View File Buttons",
+          "summary": "Set an optional date and time for a form to close automatically — the closing time is added to the default parent message for you. Uploaded PDFs and images now open directly without asking for a Google login, with clear View File buttons on New Form, Edit Form, the Form Dashboard, and the Main Forms List.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-30-form-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-30-form-mobile.mp4",
+            "caption": "Setting auto-close date & time, entering Form Owner's Name, and viewing attached files"
+          }
+        },
+        {
+          "title": "Bulk People Import via Excel (.xlsx) Template",
+          "summary": "Under People, tap Excel Import to download a ready-made Excel template with built-in column tips and a Quick Guide tab. Fill in students and caregivers in Excel, upload it back, preview every row, and import in one click.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-30-excel-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-30-excel-mobile.mp4",
+            "caption": "Downloading the formatted Excel template and uploading it to preview & import"
+          }
+        },
+        {
+          "title": "Organise Forms by Year, Status & Date",
+          "summary": "As your list of forms grows, you can now group forms by Year (with collapsible sections), filter by Open, Closed, or Draft, search by title or owner, and sort by Open First, Closed First, Date, or Closing Soonest.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-30-org-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-30-org-mobile.mp4",
+            "caption": "Filtering by year and status, sorting, and opening attached files from the main list"
+          }
+        },
+        {
+          "title": "Clearer Full-Text Layout Across Desktop & Mobile",
+          "summary": "Removed text cut-offs across cards, tables, charts, and menus and added extra breathing room so everything is easy to read on both computers and phones."
+        }
+      ]
+    }
+  ]
+}

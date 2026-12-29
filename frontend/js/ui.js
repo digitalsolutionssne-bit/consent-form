@@ -39,7 +39,12 @@ export function icon(name, cls = 'w-4 h-4') {
     sortDesc: '<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/>',
     lock: '<path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 10-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H6.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/>',
     unlock: '<path stroke-linecap="round" stroke-linejoin="round" d="M13.5 10.5V6.75a4.5 4.5 0 119 0v3.75M3.75 21.75h10.5a2.25 2.25 0 002.25-2.25v-6.75a2.25 2.25 0 00-2.25-2.25H3.75a2.25 2.25 0 00-2.25 2.25v6.75a2.25 2.25 0 002.25 2.25z"/>',
-    grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>'
+    grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
+    sheet: '<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z"/>',
+    sparkles: '<path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09zM18.259 8.715L18 9.75l-.259-1.035a3.375 3.375 0 00-2.455-2.456L14.25 6l1.036-.259a3.375 3.375 0 002.455-2.456L18 2.25l.259 1.035a3.375 3.375 0 002.456 2.456L21.75 6l-1.035.259a3.375 3.375 0 00-2.456 2.456z"/>',
+    chevDown: '<path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5"/>',
+    chevUp: '<path stroke-linecap="round" stroke-linejoin="round" d="M4.5 15.75l7.5-7.5 7.5 7.5"/>',
+    calendar: '<path stroke-linecap="round" stroke-linejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5"/>'
   };
   return `<svg class="${cls} shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">${paths[name] || ''}</svg>`;
 }
@@ -204,11 +209,40 @@ export function initThemeToggle() {
   });
 }
 
+export const DEFAULT_SHARE_MESSAGE_TEMPLATE =
+  'Please complete the consent form "{{title}}" via WhatsApp by tapping this link and sending the pre-filled message:\n' +
+  '{{link}}\n' +
+  '{{deadline_line}}' +
+  '(Or message: START {{code}})';
+
 export function formatDateTime(secOrIso) {
   if (!secOrIso) return '—';
   const d = typeof secOrIso === 'number' ? new Date(secOrIso * 1000) : new Date(secOrIso);
   if (isNaN(d.getTime())) return '—';
-  return d.toLocaleString('en-SG', { dateStyle: 'medium', timeStyle: 'short' });
+  return d.toLocaleString('en-SG', { timeZone: 'Asia/Singapore', dateStyle: 'medium', timeStyle: 'short' });
+}
+
+export function renderDefaultShareMessage({ template, title, link, code, owner = '', deadlineAt = null }) {
+  const tpl = String(template || '').trim() || DEFAULT_SHARE_MESSAGE_TEMPLATE;
+  const formattedDeadline = deadlineAt ? formatDateTime(Number(deadlineAt)) : '';
+  const deadlineLine = formattedDeadline
+    ? `\nPlease respond by ${formattedDeadline} (this form closes automatically after that time).\n`
+    : '\n';
+
+  let out = tpl
+    .replace(/\{\{\s*title\s*\}\}/gi, String(title || 'Consent Form'))
+    .replace(/\{\{\s*link\s*\}\}/gi, String(link || ''))
+    .replace(/\{\{\s*code\s*\}\}/gi, String(code || ''))
+    .replace(/\{\{\s*owner\s*\}\}/gi, String(owner || ''))
+    .replace(/\{\{\s*deadline_line\s*\}\}/gi, deadlineLine)
+    .replace(/\{\{\s*deadline\s*\}\}/gi, formattedDeadline || 'No deadline set');
+
+  // If custom template omitted {{deadline_line}} and {{deadline}} but the form DOES have an auto-close time, append it automatically
+  if (formattedDeadline && !/\{\{\s*deadline(_line)?\s*\}\}/i.test(tpl)) {
+    out = `${out.trim()}\n\nPlease respond by ${formattedDeadline} (closes automatically after this time).`;
+  }
+
+  return out.replace(/\n{3,}/g, '\n\n').trim();
 }
 
 export function statusBadge(status) {

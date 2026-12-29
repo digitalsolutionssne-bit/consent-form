@@ -1,8 +1,16 @@
-// Streamlined Settings — WhatsApp Config, Sheets/Drive Sync, Failover & Staff
+// Streamlined Settings — Default Caregiver Message, WhatsApp Config, Sheets/Drive Sync, Failover & Staff
 
 import { apiRequest, getConsentConfig, isStaticGithubHost, isWorkerHost } from './api.js';
 import { AppState } from './state.js';
-import { customAlert, escapeHtml, icon, openCustomModal, showToast } from './ui.js';
+import {
+  customAlert,
+  DEFAULT_SHARE_MESSAGE_TEMPLATE,
+  escapeHtml,
+  icon,
+  openCustomModal,
+  showToast
+} from './ui.js';
+import { openChangelogModal } from './changelog.js';
 
 export async function renderSettingsView(container) {
   container.innerHTML = `<div class="p-10 text-center text-xs text-slate-400">Loading...</div>`;
@@ -13,6 +21,7 @@ export async function renderSettingsView(container) {
   }
 
   const { settings, outbox, users, webhookUrl, proxyHealth } = res;
+  AppState.settings = settings;
   const cfg = getConsentConfig();
   const isAdmin = AppState.user?.role === 'admin';
   const hostLabel = isStaticGithubHost()
@@ -21,22 +30,76 @@ export async function renderSettingsView(container) {
       ? `Edge Proxy → ${proxyHealth?.mode === 'failover' ? 'GitHub Pages' : 'AI Studio'}`
       : 'AI Studio';
 
+  const currentDefaultMsg = settings.default_share_message || DEFAULT_SHARE_MESSAGE_TEMPLATE;
+  const placeholders = [
+    ['{{title}}', 'Form Title'],
+    ['{{link}}', 'WhatsApp Link'],
+    ['{{code}}', 'Short Code'],
+    ['{{owner}}', 'Form Owner'],
+    ['{{deadline_line}}', 'Auto-Close Notice']
+  ];
+
   container.innerHTML = `
-    <div class="mb-4 flex items-center justify-between">
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-2">
       <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">Settings</h1>
-      <span class="px-2.5 py-1 rounded-full text-[10px] font-bold ${settings.wa_configured ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">
+      <span class="px-3 py-1 rounded-full text-[11px] font-bold ${settings.wa_configured ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">
         ${settings.wa_configured ? '● WhatsApp Ready' : '○ WhatsApp Pending'}
       </span>
     </div>
 
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
-      <!-- Left: School + WhatsApp + Staff -->
-      <div class="lg:col-span-7 space-y-4">
-        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3 text-xs">
-          <div class="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-slate-50 dark:bg-black border border-slate-200/80 dark:border-neutral-800">
-            <div class="min-w-0">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+      <!-- Left: Default Share Message + School/WhatsApp + Staff -->
+      <div class="lg:col-span-7 space-y-5">
+        <!-- Default Caregiver Message Card (#1 & #2) -->
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 class="text-xs font-extrabold uppercase tracking-wider text-slate-500 dark:text-neutral-400">Default Caregiver Message</h2>
+              <p class="mt-0.5 text-[11px] text-slate-500 dark:text-neutral-400 leading-relaxed">
+                Used automatically for all forms when sharing the free WhatsApp link. Owners can still customise each form's message right before copying.
+              </p>
+            </div>
+            ${isAdmin ? `
+              <button type="button" id="btn-reset-default-msg" class="text-[11px] font-bold text-slate-500 hover:text-emerald-600 dark:hover:text-emerald-400 underline">
+                Reset Default
+              </button>
+            ` : ''}
+          </div>
+
+          <textarea id="default-share-msg-input" rows="5" ${isAdmin ? '' : 'disabled'}
+            class="w-full p-3 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500">${escapeHtml(currentDefaultMsg)}</textarea>
+
+          <div class="space-y-1.5">
+            <div class="text-[10px] font-bold uppercase text-slate-400">Tap to insert auto-filled fields:</div>
+            <div class="flex flex-wrap gap-1.5">
+              ${placeholders.map(([tok, lbl]) => `
+                <button type="button" data-insert-placeholder="${escapeHtml(tok)}" ${isAdmin ? '' : 'disabled'}
+                  class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-neutral-800 bg-slate-50 dark:bg-black hover:border-emerald-500 text-[11px] font-semibold inline-flex items-center gap-1 disabled:opacity-50">
+                  <code class="font-mono text-emerald-600 dark:text-emerald-400">${escapeHtml(tok)}</code>
+                  <span class="text-slate-500 dark:text-neutral-400">${escapeHtml(lbl)}</span>
+                </button>
+              `).join('')}
+            </div>
+            <p class="text-[11px] text-slate-400 leading-relaxed">
+              Tip: <code class="font-mono">{{deadline_line}}</code> automatically adds the form's auto-close date &amp; time when set, and hides cleanly when not set.
+            </p>
+          </div>
+
+          ${isAdmin ? `
+            <div class="flex justify-end pt-1">
+              <button id="btn-save-default-msg" type="button" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5">
+                ${icon('save', 'w-3.5 h-3.5')} Save Default Message
+              </button>
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- School & WhatsApp Config -->
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3.5 text-xs">
+          <div class="flex items-start justify-between gap-2.5 p-3 rounded-xl bg-slate-50 dark:bg-black border border-slate-200/80 dark:border-neutral-800">
+            <div class="min-w-0 flex-1">
               <div class="text-[10px] font-bold uppercase text-slate-400">Webhook URL</div>
-              <code class="font-mono text-[11px] break-all">${escapeHtml(webhookUrl || '')}</code>
+              <code class="font-mono text-[11px] break-all leading-relaxed">${escapeHtml(webhookUrl || '')}</code>
             </div>
             <button id="btn-copy-webhook" type="button" title="Copy webhook URL" aria-label="Copy webhook URL"
               class="p-2 rounded-lg bg-slate-200/80 dark:bg-neutral-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 shrink-0">
@@ -44,7 +107,7 @@ export async function renderSettingsView(container) {
             </button>
           </div>
 
-          <form id="settings-form" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <form id="settings-form" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div class="sm:col-span-2">
               <label class="block text-[10px] font-bold uppercase text-slate-400 mb-1">School Name</label>
               <input name="school_name" type="text" value="${escapeHtml(settings.school_name)}" ${isAdmin ? '' : 'disabled'}
@@ -88,16 +151,16 @@ export async function renderSettingsView(container) {
             ${isAdmin ? `
               <div class="sm:col-span-2 flex justify-end pt-1">
                 <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5">
-                  ${icon('save', 'w-3.5 h-3.5')} Save
+                  ${icon('save', 'w-3.5 h-3.5')} Save Settings
                 </button>
               </div>
             ` : ''}
           </form>
 
           ${isAdmin ? `
-            <div class="pt-2.5 border-t border-slate-100 dark:border-neutral-800 flex gap-2">
+            <div class="pt-3 border-t border-slate-100 dark:border-neutral-800 flex flex-col sm:flex-row gap-2">
               <input id="test-wa-phone" type="tel" placeholder="Test caregiver phone (+65...)" class="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black font-mono" />
-              <button id="btn-test-wa" type="button" title="Send WhatsApp test" class="px-3.5 py-2 rounded-xl bg-slate-900 dark:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5 shrink-0">
+              <button id="btn-test-wa" type="button" title="Send WhatsApp test" class="px-4 py-2 rounded-xl bg-slate-900 dark:bg-emerald-700 text-white font-bold inline-flex items-center justify-center gap-1.5 shrink-0">
                 ${icon('send', 'w-3.5 h-3.5')} Test
               </button>
             </div>
@@ -105,21 +168,24 @@ export async function renderSettingsView(container) {
         </div>
 
         ${isAdmin ? `
-          <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-2.5 text-xs">
-            <div class="flex items-center justify-between">
+          <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3 text-xs">
+            <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Staff</span>
-              <button id="btn-add-user" type="button" title="Add Staff" class="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white font-bold inline-flex items-center gap-1">
-                ${icon('userPlus', 'w-3.5 h-3.5')} Add
+              <button id="btn-add-user" type="button" title="Add Staff" class="px-3 py-1.5 rounded-xl bg-emerald-600 text-white font-bold inline-flex items-center gap-1">
+                ${icon('userPlus', 'w-3.5 h-3.5')} Add Staff
               </button>
             </div>
             <div class="divide-y divide-slate-100 dark:divide-neutral-800">
               ${(users || []).map((u) => `
-                <div class="py-2 flex items-center justify-between gap-2">
+                <div class="py-2.5 flex items-center justify-between gap-3">
                   <div class="min-w-0">
-                    <div class="font-bold truncate">${escapeHtml(u.name)} <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 dark:bg-neutral-900 text-[10px] uppercase">${escapeHtml(u.role)}</span></div>
-                    <div class="text-[11px] text-slate-400 truncate">${escapeHtml(u.email)}</div>
+                    <div class="font-bold flex flex-wrap items-center gap-1.5">
+                      <span class="break-words">${escapeHtml(u.name)}</span>
+                      <span class="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-neutral-900 text-[10px] uppercase">${escapeHtml(u.role)}</span>
+                    </div>
+                    <div class="text-[11px] text-slate-400 break-all">${escapeHtml(u.email)}</div>
                   </div>
-                  <span class="w-2 h-2 rounded-full ${u.active ? 'bg-emerald-500' : 'bg-slate-400'} shrink-0" title="${u.active ? 'Active' : 'Disabled'}"></span>
+                  <span class="w-2.5 h-2.5 rounded-full ${u.active ? 'bg-emerald-500' : 'bg-slate-400'} shrink-0" title="${u.active ? 'Active' : 'Disabled'}"></span>
                 </div>
               `).join('')}
             </div>
@@ -127,59 +193,106 @@ export async function renderSettingsView(container) {
         ` : ''}
       </div>
 
-      <!-- Right: Sheets/Drive Sync + Hosting -->
-      <div class="lg:col-span-5 space-y-4">
-        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3 text-xs">
-          <div class="flex items-center justify-between">
+      <!-- Right: Sheets/Drive Sync + Hosting + Release Updates -->
+      <div class="lg:col-span-5 space-y-5">
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3.5 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Sheets &amp; Drive Sync</span>
             ${settings.gas_spreadsheet_url ? `
               <a href="${escapeHtml(settings.gas_spreadsheet_url)}" target="_blank" rel="noopener" title="Open Master Google Sheet"
                 class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 font-bold hover:underline">
-                Sheet ${icon('ext', 'w-3 h-3')}
+                Open Sheet ${icon('ext', 'w-3 h-3')}
               </a>
             ` : ''}
           </div>
-          <div class="grid grid-cols-3 gap-2 text-center">
-            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-neutral-900/80">
+          <div class="grid grid-cols-3 gap-2.5 text-center">
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-neutral-900/80">
               <div class="text-lg font-extrabold text-amber-600">${outbox.pending || 0}</div>
-              <div class="text-[10px] font-bold uppercase text-slate-400">Pending</div>
+              <div class="mt-0.5 text-[10px] font-bold uppercase text-slate-400">Pending</div>
             </div>
-            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-neutral-900/80">
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-neutral-900/80">
               <div class="text-lg font-extrabold text-emerald-600">${outbox.synced || 0}</div>
-              <div class="text-[10px] font-bold uppercase text-slate-400">Synced</div>
+              <div class="mt-0.5 text-[10px] font-bold uppercase text-slate-400">Synced</div>
             </div>
-            <div class="p-2.5 rounded-xl bg-slate-50 dark:bg-neutral-900/80">
+            <div class="p-3 rounded-xl bg-slate-50 dark:bg-neutral-900/80">
               <div class="text-lg font-extrabold text-rose-600">${outbox.dead_letter || 0}</div>
-              <div class="text-[10px] font-bold uppercase text-slate-400">Failed</div>
+              <div class="mt-0.5 text-[10px] font-bold uppercase text-slate-400">Failed</div>
             </div>
           </div>
-          <div class="flex gap-2">
-            ${isAdmin ? `<button id="btn-init-gas" type="button" class="flex-1 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 font-bold hover:bg-slate-50 dark:hover:bg-neutral-800">Init Drive</button>` : ''}
-            <button id="btn-sync-now" type="button" class="flex-1 py-2 rounded-xl bg-emerald-600 text-white font-bold hover:bg-emerald-700 inline-flex items-center justify-center gap-1.5">
+          <div class="flex flex-wrap gap-2">
+            ${isAdmin ? `<button id="btn-init-gas" type="button" class="flex-1 py-2 px-3 rounded-xl border border-slate-200 dark:border-neutral-700 font-bold hover:bg-slate-50 dark:hover:bg-neutral-800">Init Drive</button>` : ''}
+            <button id="btn-sync-now" type="button" class="flex-1 py-2 px-3 rounded-xl bg-emerald-600 text-white font-bold hover:bg-emerald-700 inline-flex items-center justify-center gap-1.5">
               ${icon('sync', 'w-3.5 h-3.5')} Sync Now
             </button>
           </div>
+          ${isAdmin ? `
+            <button id="btn-fix-drive-perms" type="button" class="w-full py-2 px-3 rounded-xl border border-teal-200 dark:border-teal-900 bg-teal-50/70 dark:bg-teal-950/30 text-teal-700 dark:text-teal-300 font-bold hover:bg-teal-100 dark:hover:bg-teal-950/60 inline-flex items-center justify-center gap-1.5">
+              ${icon('link', 'w-3.5 h-3.5')} Ensure Uploaded Files Are Link-Viewable
+            </button>
+          ` : ''}
         </div>
 
-        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-2 text-xs">
-          <div class="flex items-center justify-between">
-            <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Hosting</span>
-            <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-neutral-900 font-bold text-[10px]">${escapeHtml(hostLabel)}</span>
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3 text-xs">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Hosting &amp; Updates</span>
+            <span class="px-2.5 py-0.5 rounded-md bg-slate-100 dark:bg-neutral-900 font-bold text-[10px]">${escapeHtml(hostLabel)}</span>
           </div>
-          <div class="space-y-1 text-[11px] font-mono text-slate-500">
-            <div class="truncate" title="${escapeHtml(cfg.PRIMARY_URL || '')}">1° ${escapeHtml(cfg.PRIMARY_URL || '—')}</div>
-            <div class="truncate" title="${escapeHtml(cfg.SECONDARY_URL || '')}">2° ${escapeHtml(cfg.SECONDARY_URL || '—')}</div>
+          <div class="space-y-1.5 text-[11px] font-mono text-slate-500">
+            <div class="break-all">1° ${escapeHtml(cfg.PRIMARY_URL || '—')}</div>
+            <div class="break-all">2° ${escapeHtml(cfg.SECONDARY_URL || '—')}</div>
           </div>
-          ${cfg.APP_ENV === 'Dev' ? `
-            <a href="${escapeHtml(window.location.pathname)}?simulate_failover=1#/settings"
-              class="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold">
-              ${icon('bolt', 'w-3.5 h-3.5')} Test Failover
-            </a>
-          ` : ''}
+          <div class="flex flex-wrap gap-2 pt-1">
+            <button id="btn-open-changelog-settings" type="button"
+              class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 font-bold hover:bg-emerald-100 dark:hover:bg-emerald-950">
+              ${icon('sparkles', 'w-3.5 h-3.5')} What's New &amp; Guides
+            </button>
+            ${cfg.APP_ENV === 'Dev' ? `
+              <a href="${escapeHtml(window.location.pathname)}?simulate_failover=1#/settings"
+                class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-100 dark:bg-amber-900/50 text-amber-800 dark:text-amber-200 font-bold">
+                ${icon('bolt', 'w-3.5 h-3.5')} Test Failover
+              </a>
+            ` : ''}
+          </div>
         </div>
       </div>
     </div>
   `;
+
+  // Placeholder insert chips for default caregiver message
+  const msgTextarea = document.getElementById('default-share-msg-input');
+  container.querySelectorAll('[data-insert-placeholder]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (!msgTextarea || msgTextarea.disabled) return;
+      const token = btn.getAttribute('data-insert-placeholder') || '';
+      const start = msgTextarea.selectionStart ?? msgTextarea.value.length;
+      const end = msgTextarea.selectionEnd ?? msgTextarea.value.length;
+      msgTextarea.value = msgTextarea.value.slice(0, start) + token + msgTextarea.value.slice(end);
+      msgTextarea.focus();
+      msgTextarea.selectionStart = msgTextarea.selectionEnd = start + token.length;
+    });
+  });
+
+  document.getElementById('btn-reset-default-msg')?.addEventListener('click', () => {
+    if (msgTextarea) msgTextarea.value = DEFAULT_SHARE_MESSAGE_TEMPLATE;
+  });
+
+  document.getElementById('btn-save-default-msg')?.addEventListener('click', async () => {
+    const val = msgTextarea?.value?.trim() || DEFAULT_SHARE_MESSAGE_TEMPLATE;
+    const btn = document.getElementById('btn-save-default-msg');
+    btn.disabled = true;
+    const r = await apiRequest('/api/admin/settings', { method: 'POST', body: { default_share_message: val } });
+    btn.disabled = false;
+    if (r.ok) {
+      AppState.settings = r.settings || AppState.settings;
+      showToast('Default caregiver message saved.', 'success');
+    } else {
+      showToast(r.error || 'Could not save message', 'error');
+    }
+  });
+
+  document.getElementById('btn-open-changelog-settings')?.addEventListener('click', () => {
+    openChangelogModal({ force: true });
+  });
 
   document.getElementById('btn-copy-webhook')?.addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(webhookUrl); showToast('Webhook copied.', 'success'); }
@@ -189,7 +302,7 @@ export async function renderSettingsView(container) {
   document.getElementById('settings-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     const r = await apiRequest('/api/admin/settings', { method: 'POST', body: Object.fromEntries(new FormData(e.target).entries()) });
-    if (r.ok) { showToast('Saved.', 'success'); renderSettingsView(container); }
+    if (r.ok) { showToast('Settings saved.', 'success'); renderSettingsView(container); }
     else showToast(r.error || 'Save failed', 'error');
   });
 
@@ -200,6 +313,15 @@ export async function renderSettingsView(container) {
     btn.disabled = false; btn.textContent = 'Init Drive';
     if (r.ok) { showToast('Drive & Sheet ready.', 'success'); renderSettingsView(container); }
     else await customAlert('Init Error', r.error || 'Failed', 'error');
+  });
+
+  document.getElementById('btn-fix-drive-perms')?.addEventListener('click', async () => {
+    const btn = document.getElementById('btn-fix-drive-perms');
+    btn.disabled = true;
+    const r = await apiRequest('/api/admin/fix-file-permissions', { method: 'POST' });
+    btn.disabled = false;
+    if (r.ok) showToast(`Updated ${r.driveUpdated || 0} Drive file(s) to anyone-with-link view.`, 'success', 4000);
+    else await customAlert('Permission Update Failed', r.error || 'Failed', 'error');
   });
 
   document.getElementById('btn-sync-now')?.addEventListener('click', async () => {
@@ -223,7 +345,7 @@ export async function renderSettingsView(container) {
     openCustomModal({
       title: 'Add Staff',
       bodyHtml: `
-        <div class="space-y-2.5 text-xs">
+        <div class="space-y-3 text-xs">
           <input id="u-name" type="text" placeholder="Full name *" class="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
           <input id="u-email" type="email" placeholder="School email *" class="w-full px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
           <div class="grid grid-cols-2 gap-2">

@@ -123,6 +123,13 @@ function doPost(e) {
       return jsonOut(uploadRes);
     }
 
+    if (action === 'ensureReferenceFilesPublic') {
+      lock = LockService.getScriptLock();
+      lock.waitLock(25000);
+      var pubRes = handleEnsureReferenceFilesPublic(data);
+      return jsonOut(pubRes);
+    }
+
     if (action === 'refreshWaMedia') {
       var refreshRes = handleRefreshWaMedia(data);
       return jsonOut(refreshRes);
@@ -567,6 +574,12 @@ function handleUploadReferenceFile(data) {
   var storedName = formId + '_' + fileName;
   var blob = Utilities.newBlob(bytes, mimeType, storedName);
   var file = ws.refFolder.createFile(blob);
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (shareErr) {
+    // Continue even if workspace policy restricts link sharing
+  }
+  var publicViewUrl = 'https://drive.google.com/file/d/' + file.getId() + '/view?usp=sharing';
 
   var waMediaId = '';
   var waMediaUploadedAt = 0;
@@ -585,7 +598,7 @@ function handleUploadReferenceFile(data) {
   return {
     ok: true,
     driveFileId: file.getId(),
-    driveFileUrl: file.getUrl(),
+    driveFileUrl: publicViewUrl,
     fileName: fileName,
     mimeType: mimeType,
     sizeBytes: bytes.length,
@@ -594,6 +607,34 @@ function handleUploadReferenceFile(data) {
     waMediaUploadedAt: waMediaUploadedAt,
     waUploadError: waUploadError
   };
+}
+
+function handleEnsureReferenceFilesPublic(data) {
+  var ws = ensureWorkspace();
+  var updated = [];
+  if (data && data.driveFileId) {
+    var single = DriveApp.getFileById(String(data.driveFileId));
+    single.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+    updated.push({
+      id: single.getId(),
+      name: single.getName(),
+      url: 'https://drive.google.com/file/d/' + single.getId() + '/view?usp=sharing'
+    });
+    return { ok: true, updatedCount: updated.length, files: updated };
+  }
+  var it = ws.refFolder.getFiles();
+  while (it.hasNext()) {
+    var f = it.next();
+    try {
+      f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      updated.push({
+        id: f.getId(),
+        name: f.getName(),
+        url: 'https://drive.google.com/file/d/' + f.getId() + '/view?usp=sharing'
+      });
+    } catch (e) {}
+  }
+  return { ok: true, updatedCount: updated.length, files: updated };
 }
 
 function handleRefreshWaMedia(data) {

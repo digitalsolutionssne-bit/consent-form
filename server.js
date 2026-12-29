@@ -351,7 +351,7 @@ app.get('/backend/config.js', (_req, res) => {
 app.use(express.static(path.join(__dirname, 'frontend'), {
   index: 'index.html',
   setHeaders(res, filePath) {
-    if (filePath.endsWith('.html') || filePath.endsWith('config.js') || filePath.endsWith('version.json')) {
+    if (filePath.endsWith('.html') || filePath.endsWith('config.js') || filePath.endsWith('version.json') || filePath.endsWith('changelog.json')) {
       res.setHeader('Cache-Control', 'no-store');
     } else {
       res.setHeader('Cache-Control', 'public, max-age=300');

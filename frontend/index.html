@@ -27,17 +27,15 @@
   </div>
 
   <!-- Minimal Top Navigation -->
-  <header id="app-header" class="sticky top-0 z-40 border-b border-slate-200/80 dark:border-neutral-800/90 bg-white/90 dark:bg-black/90 backdrop-blur-md">
-    <div class="max-w-6xl mx-auto px-3 sm:px-5 h-13 py-2 flex items-center justify-between gap-2">
+  <header id="app-header" class="sticky top-0 z-40 border-b border-slate-200/80 dark:border-neutral-800/90 bg-white/95 dark:bg-black/95 backdrop-blur-md">
+    <div class="max-w-6xl mx-auto px-3.5 sm:px-6 min-h-14 py-2 flex items-center justify-between gap-2.5">
       <a href="#/dashboard" class="flex items-center gap-2 min-w-0">
         <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-700 text-white flex items-center justify-center shadow-xs shrink-0">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12c0 4.97-4.03 9-9 9a9.86 9.86 0 01-4.255-.949L3 20l1.395-3.72C3.512 15.042 3 13.574 3 12c0-4.97 4.03-9 9-9s9 4.03 9 9z"/>
           </svg>
         </div>
-        <div class="flex items-center gap-1.5 min-w-0">
-          <span id="nav-school-name" class="font-extrabold text-sm sm:text-base tracking-tight truncate">Consent Form Platform</span>
-        </div>
+        <span id="nav-school-name" class="font-extrabold text-[13px] sm:text-base tracking-tight leading-tight">Consent Form Platform</span>
       </a>
 
       <!-- Desktop Icon + Label Navigation -->
@@ -67,6 +65,13 @@
           <span id="live-presence-text">1</span>
         </span>
 
+        <button id="btn-whats-new" type="button" title="What's New" aria-label="What's New" class="hidden relative p-2 rounded-xl text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z"/>
+          </svg>
+          <span id="whats-new-dot" class="hidden absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
+        </button>
+
         <button id="btn-global-refresh" type="button" title="Refresh" aria-label="Refresh" class="p-2 rounded-xl text-slate-600 dark:text-neutral-300 hover:bg-slate-100 dark:hover:bg-neutral-800 transition-colors">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
             <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/>
@@ -76,7 +81,7 @@
         <button id="btn-theme-toggle" type="button" title="Toggle Dark Mode" aria-label="Toggle Dark Mode" class="text-base sm:text-lg p-1.5 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-900 transition-transform hover:scale-110 leading-none">🌗</button>
 
         <div id="nav-user-area" class="hidden items-center gap-1">
-          <span id="nav-user-badge" class="hidden lg:inline-flex items-center px-2 py-1 rounded-lg text-[11px] font-bold bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300 max-w-[120px] truncate"></span>
+          <span id="nav-user-badge" class="hidden lg:inline-flex items-center px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300"></span>
           <button id="btn-logout" type="button" title="Sign Out" aria-label="Sign Out" class="p-2 rounded-xl text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M15.75 9V5.25A2.25 2.25 0 0013.5 3h-6a2.25 2.25 0 00-2.25 2.25v13.5A2.25 2.25 0 007.5 21h6a2.25 2.25 0 002.25-2.25V15m3 0l3-3m0 0l-3-3m3 3H9"/>
@@ -88,7 +93,7 @@
   </header>
 
   <!-- Main Content -->
-  <main id="app-container" class="max-w-6xl mx-auto px-3 sm:px-5 pt-4 pb-20 md:pb-10 min-h-[calc(100vh-3.5rem)]">
+  <main id="app-container" class="max-w-6xl mx-auto px-3.5 sm:px-6 pt-5 pb-24 md:pb-12 min-h-[calc(100vh-3.5rem)]">
     <div class="flex items-center justify-center py-24 text-slate-400 text-sm font-medium">
       Loading...
     </div>

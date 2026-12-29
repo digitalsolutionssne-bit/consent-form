@@ -6,6 +6,7 @@ import { initThemeToggle, showToast } from './ui.js';
 import { VersionSync } from './version-check.js';
 import { LiveSync } from './live-sync.js';
 import { routeNow } from './router.js';
+import { checkAndShowChangelogOnUpdate, openChangelogModal } from './changelog.js';
 
 function hasOpenModal() {
   return Boolean(document.querySelector('#modal-root > div'));
@@ -34,6 +35,10 @@ async function bootstrap() {
     AppState.user = me.user;
     AppState.settings = me.settings || {};
   }
+
+  document.getElementById('btn-whats-new')?.addEventListener('click', () => {
+    openChangelogModal({ force: true });
+  });
 
   // Wire global header buttons
   document.getElementById('btn-global-refresh')?.addEventListener('click', async () => {
@@ -73,6 +78,11 @@ async function bootstrap() {
 
   window.addEventListener('hashchange', () => routeNow());
   await routeNow();
+
+  // Immediately show "What's New" changelog when logged-in user's frontend updates
+  if (AppState.user && AppState.activeView !== 'respond') {
+    checkAndShowChangelogOnUpdate();
+  }
 }
 
 bootstrap();

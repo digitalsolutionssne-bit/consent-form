@@ -28,7 +28,7 @@ export async function renderLoginView(container, onSuccess) {
       <div class="rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200 dark:border-neutral-800 shadow-xl overflow-hidden">
         <div class="px-6 py-5 bg-gradient-to-br from-emerald-600 to-teal-700 text-white flex items-center gap-2.5">
           <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">${icon('shield', 'w-5 h-5')}</div>
-          <h1 class="text-lg font-extrabold tracking-tight truncate">${escapeHtml(appTitle)}</h1>
+          <h1 class="text-lg font-extrabold tracking-tight leading-snug">${escapeHtml(appTitle)}</h1>
         </div>
 
         <div class="p-6 space-y-4">

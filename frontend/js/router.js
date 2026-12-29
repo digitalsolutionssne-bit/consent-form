@@ -8,6 +8,7 @@ import { renderDirectoryView } from './view-directory.js';
 import { renderSettingsView } from './view-settings.js';
 import { renderFallbackFormView } from './view-fallback-form.js';
 import { LiveSync } from './live-sync.js';
+import { checkAndShowChangelogOnUpdate } from './changelog.js';
 
 function updateNavChrome(routeKey, isPublic = false) {
   const desktopNav = document.getElementById('desktop-nav');
@@ -15,8 +16,13 @@ function updateNavChrome(routeKey, isPublic = false) {
   const userArea = document.getElementById('nav-user-area');
   const userBadge = document.getElementById('nav-user-badge');
   const livePill = document.getElementById('live-presence-pill');
+  const whatsNewBtn = document.getElementById('btn-whats-new');
 
   const loggedIn = Boolean(AppState.user) && !isPublic;
+  if (whatsNewBtn) {
+    whatsNewBtn.classList.toggle('hidden', !loggedIn);
+    whatsNewBtn.classList.toggle('inline-flex', loggedIn);
+  }
   if (desktopNav) {
     desktopNav.classList.add('hidden');
     desktopNav.classList.toggle('md:flex', loggedIn);
@@ -71,7 +77,10 @@ export async function routeNow() {
   if (!AppState.user) {
     updateNavChrome('', true);
     AppState.activeView = 'login';
-    await renderLoginView(container, () => routeNow());
+    await renderLoginView(container, async () => {
+      await routeNow();
+      checkAndShowChangelogOnUpdate();
+    });
     return;
   }
 

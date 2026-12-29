@@ -224,10 +224,10 @@ function renderDonutSvg(items, total, metric, activeFilter) {
           const isActive = activeFilter && activeFilter.metric === metric && activeFilter.value === item.label;
           return `
             <button type="button" data-chart-filter-metric="${escapeHtml(metric)}" data-chart-filter-val="${escapeHtml(item.label)}"
-              class="w-full flex items-center justify-between gap-2 px-2 py-1 rounded-lg text-[11px] transition-colors text-left ${isActive ? 'bg-emerald-50 dark:bg-emerald-950/60 ring-1 ring-emerald-500 font-bold' : 'hover:bg-slate-50 dark:hover:bg-neutral-900/70'}">
-              <span class="flex items-center gap-1.5 min-w-0">
-                <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${item.color}"></span>
-                <span class="truncate font-semibold">${escapeHtml(item.label)}</span>
+              class="w-full flex items-start justify-between gap-2 px-2 py-1.5 rounded-lg text-[11px] transition-colors text-left ${isActive ? 'bg-emerald-50 dark:bg-emerald-950/60 ring-1 ring-emerald-500 font-bold' : 'hover:bg-slate-50 dark:hover:bg-neutral-900/70'}">
+              <span class="flex items-start gap-1.5 min-w-0">
+                <span class="w-2.5 h-2.5 mt-1 rounded-full shrink-0" style="background:${item.color}"></span>
+                <span class="break-words font-semibold leading-snug">${escapeHtml(item.label)}</span>
               </span>
               <span class="shrink-0 font-bold text-slate-500 dark:text-neutral-400">${item.count} · ${item.pct}%</span>
             </button>
@@ -250,7 +250,7 @@ function renderBarChart(items, total, metric, activeFilter) {
           <button type="button" data-chart-filter-metric="${escapeHtml(metric)}" data-chart-filter-val="${escapeHtml(item.label)}"
             class="w-full text-left p-1.5 -mx-1.5 rounded-xl transition-colors ${isActive ? 'bg-emerald-50 dark:bg-emerald-950/50 ring-1 ring-emerald-500' : 'hover:bg-slate-50 dark:hover:bg-neutral-900/60'}">
             <div class="flex justify-between text-[11px] font-semibold mb-1 gap-2">
-              <span class="truncate">${escapeHtml(item.label)}</span>
+              <span class="break-words leading-snug">${escapeHtml(item.label)}</span>
               <span class="shrink-0 font-bold text-slate-500 dark:text-neutral-400">${item.count} · ${item.pct}%</span>
             </div>
             <div class="h-2 rounded-full bg-slate-100 dark:bg-neutral-900 overflow-hidden">
@@ -286,9 +286,9 @@ function renderColumnChart(items, total, metric, activeFilter) {
           `;
         }).join('')}
       </div>
-      <div class="flex justify-around gap-2 mt-1.5 px-1">
+      <div class="flex justify-around gap-2 mt-2 px-1">
         ${top.map((item) => `
-          <div class="flex-1 max-w-[68px] text-center text-[10px] font-semibold text-slate-500 dark:text-neutral-400 truncate" title="${escapeHtml(item.label)}">
+          <div class="flex-1 max-w-[80px] text-center text-[10px] font-semibold text-slate-500 dark:text-neutral-400 break-words leading-tight" title="${escapeHtml(item.label)}">
             ${escapeHtml(item.label)}
           </div>
         `).join('')}
@@ -508,8 +508,8 @@ export function renderVisualizationStudio(containerEl, { formId, sessions, quest
             }
 
             return `
-              <div data-widget-card="${idx}" class="p-3.5 rounded-2xl bg-white dark:bg-neutral-950 border ${customizeMode ? 'border-emerald-400/60 dark:border-emerald-800/80' : 'border-slate-200/80 dark:border-neutral-800'} ${w.span === 2 ? 'md:col-span-2' : ''} transition-all">
-                <div class="flex items-center justify-between gap-2 mb-2">
+              <div data-widget-card="${idx}" class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border ${customizeMode ? 'border-emerald-400/60 dark:border-emerald-800/80' : 'border-slate-200/80 dark:border-neutral-800'} ${w.span === 2 ? 'md:col-span-2' : ''} transition-all">
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-2.5">
                   <div class="flex items-center gap-1.5 min-w-0">
                     ${customizeMode ? `
                       <button type="button" draggable="true" data-w-drag="${idx}" title="Drag to reorder" aria-label="Drag widget"
@@ -517,7 +517,7 @@ export function renderVisualizationStudio(containerEl, { formId, sessions, quest
                         ${icon('grip', 'w-4 h-4')}
                       </button>
                     ` : ''}
-                    <h3 class="text-xs font-extrabold truncate" title="${escapeHtml(w.title)}">${escapeHtml(w.title)}</h3>
+                    <h3 class="text-xs font-extrabold break-words leading-snug" title="${escapeHtml(w.title)}">${escapeHtml(w.title)}</h3>
                   </div>
 
                   <div class="flex items-center gap-1 shrink-0">

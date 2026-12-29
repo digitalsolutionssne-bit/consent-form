@@ -1,14 +1,15 @@
 // Streamlined Consent Form Builder & Editor (Draft + Already-Sent Forms)
-// Includes Drag-and-Drop Question Reordering, Branching Guards, and Level/Class/Group Targeting + Fuzzy Exclusions
+// Includes: Optional Auto-Close Date & Time, "Form Owner's Name" placeholder,
+// Public Link-Viewable Attachment Bar (View + Change + Remove), Drag-and-Drop Reordering,
+// Branching Guards, and Level/Class/Group Targeting + Fuzzy Exclusions
 
 import { apiRequest } from './api.js';
-import { AppState } from './state.js';
-import { customAlert, customConfirm, escapeHtml, icon, showToast, statusBadge } from './ui.js';
+import { customAlert, customConfirm, escapeHtml, formatDateTime, icon, showToast, statusBadge } from './ui.js';
 import { openSendFormModal } from './view-dashboard.js';
 import { LiveSync } from './live-sync.js';
 import { mountTargetingWidget, normalizeTargetConfig } from './targeting.js';
 
-function formatSgtDateInput(epochSec) {
+function formatSgtDateTimeInput(epochSec) {
   if (!epochSec) return '';
   const d = new Date(Number(epochSec) * 1000);
   if (Number.isNaN(d.getTime())) return '';
@@ -16,10 +17,14 @@ function formatSgtDateInput(epochSec) {
     timeZone: 'Asia/Singapore',
     year: 'numeric',
     month: '2-digit',
-    day: '2-digit'
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
   }).formatToParts(d);
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
-  return `${map.year}-${map.month}-${map.day}`;
+  const hh = map.hour === '24' ? '00' : map.hour;
+  return `${map.year}-${map.month}-${map.day}T${hh}:${map.minute}`;
 }
 
 export async function renderFormBuilder(container, editFormId = null) {
@@ -41,7 +46,6 @@ export async function renderFormBuilder(container, editFormId = null) {
   const isEditing = Boolean(existingForm);
   const isSentForm = Boolean(existingForm && (existingForm.status === 'active' || existingSessions.length > 0));
 
-  // Track answered counts and recorded values per question ID for active-form human-error safeguards
   const answeredCountByQid = {};
   const recordedValuesByQid = {};
   const originalQuestionById = {};
@@ -75,7 +79,7 @@ export async function renderFormBuilder(container, editFormId = null) {
         title: existingForm.title || '',
         sender_label: existingForm.sender_label || '',
         description: existingForm.description || '',
-        deadline_date: formatSgtDateInput(existingForm.deadline_at),
+        deadline_datetime: formatSgtDateTimeInput(existingForm.deadline_at),
         dual_caregiver_mode: 'either',
         dispatch_mode: existingForm.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
         drive_file_id: existingForm.drive_file_id || '',
@@ -98,9 +102,9 @@ export async function renderFormBuilder(container, editFormId = null) {
         short_code: '',
         status: 'draft',
         title: '',
-        sender_label: `${AppState.user?.name || 'Teacher'}${AppState.user?.department ? ' (' + AppState.user.department + ')' : ''}`,
+        sender_label: '',
         description: '',
-        deadline_date: '',
+        deadline_datetime: '',
         dual_caregiver_mode: 'either',
         dispatch_mode: 'caregiver_link',
         drive_file_id: '',
@@ -146,117 +150,216 @@ export async function renderFormBuilder(container, editFormId = null) {
       };
 
   let previewStep = 0;
+  let uploadingFile = false;
   const headingTitle = isEditing ? (isSentForm ? 'Edit Sent Form' : 'Edit Draft') : 'New Form';
   const backHref = isEditing ? `#/forms/${encodeURIComponent(draft.id)}` : '#/dashboard';
-  const activeToggleCls = 'px-2.5 py-1 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400';
-  const idleToggleCls = 'px-2.5 py-1 rounded-lg text-slate-500';
+  const activeToggleCls = 'px-3 py-1.5 rounded-lg bg-white dark:bg-neutral-950 shadow-xs text-emerald-700 dark:text-emerald-400';
+  const idleToggleCls = 'px-3 py-1.5 rounded-lg text-slate-500';
 
   container.innerHTML = `
-    <div class="mb-4 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2 min-w-0">
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5 min-w-0">
         ${isEditing ? `
           <a href="${backHref}" title="Back" aria-label="Back"
             class="p-2 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 shrink-0">
             ${icon('back', 'w-4 h-4')}
           </a>
         ` : ''}
-        <div class="min-w-0 flex items-center gap-2">
-          <h1 class="text-lg sm:text-xl font-extrabold tracking-tight truncate">${headingTitle}</h1>
+        <div class="flex flex-wrap items-center gap-2">
+          <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">${headingTitle}</h1>
           ${isEditing ? statusBadge(draft.status) : ''}
-          ${draft.short_code ? `<span class="hidden sm:inline font-mono text-[11px] text-slate-400">${escapeHtml(draft.short_code)}</span>` : ''}
+          ${draft.short_code ? `<span class="font-mono text-xs text-slate-400">${escapeHtml(draft.short_code)}</span>` : ''}
         </div>
       </div>
-      <div class="flex items-center gap-1.5 shrink-0">
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
         <button id="btn-save-draft" type="button" title="${isSentForm ? 'Save Changes' : 'Save Draft'}"
-          class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
+          class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('save', 'w-4 h-4')} <span>${isSentForm ? 'Save' : 'Draft'}</span>
         </button>
         <button id="btn-save-and-send" type="button" title="${isSentForm ? 'Save & Send to Additional Recipients' : 'Save & Send via WhatsApp'}"
-          class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs inline-flex items-center gap-1.5">
+          class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs inline-flex items-center gap-1.5">
           ${icon('send', 'w-4 h-4')} <span>${isSentForm ? 'Save & Send New' : 'Save & Send'}</span>
         </button>
       </div>
     </div>
 
     ${isSentForm ? `
-      <div class="mb-4 p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
+      <div class="mb-5 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2.5">
         ${icon('alert', 'w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400')}
-        <div class="space-y-0.5">
+        <div class="space-y-1">
           <div class="font-extrabold">Editing an already-sent form (${existingFunnel.total} session${existingFunnel.total === 1 ? '' : 's'}: ${existingFunnel.completed} completed, ${Math.max(0, existingFunnel.total - existingFunnel.completed - existingFunnel.declined)} pending)</div>
-          <div class="text-[11px] opacity-90">Already-completed responses keep their confirmed answers. Edits apply to newly dispatched and unfinished sessions, and are recorded in the hash-chained audit log.</div>
+          <div class="text-[11px] opacity-90 leading-relaxed">Already-completed responses keep their confirmed answers. Edits apply to newly dispatched and unfinished sessions, and are recorded in the audit log.</div>
         </div>
       </div>
     ` : ''}
 
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+    <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       <!-- Left: Builder + Questions + Recipients & Exclusions -->
-      <div class="lg:col-span-7 space-y-3.5">
-        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3">
-          <input id="fb-title" type="text" value="${escapeHtml(draft.title)}" placeholder="Form title (e.g., P4 Science Excursion) *"
-            class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+      <div class="lg:col-span-7 space-y-4">
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-4">
+          <div>
+            <label for="fb-title" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">Form Title *</label>
+            <input id="fb-title" type="text" value="${escapeHtml(draft.title)}" placeholder="e.g., P4 Science Excursion Consent Form"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <input id="fb-sender" type="text" value="${escapeHtml(draft.sender_label)}" placeholder="Sender (e.g., Ms. Tan, 4B)" aria-label="Sender"
-              class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-            <div class="relative">
-              <input id="fb-deadline" type="date" value="${escapeHtml(draft.deadline_date)}" aria-label="Deadline" title="Response deadline"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label for="fb-sender" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">Form Owner *</label>
+              <input id="fb-sender" type="text" value="${escapeHtml(draft.sender_label)}" placeholder="Form Owner's Name" aria-label="Form Owner's Name" title="Form Owner's Name"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between mb-1.5">
+                <label for="fb-deadline" class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Auto-Close Date &amp; Time (Optional)</label>
+                <button id="fb-deadline-clear" type="button" class="text-[10px] font-bold text-rose-500 hover:underline ${draft.deadline_datetime ? '' : 'hidden'}">Clear</button>
+              </div>
+              <input id="fb-deadline" type="datetime-local" value="${escapeHtml(draft.deadline_datetime)}" aria-label="Auto-Close Date and Time (Optional)" title="Optional date and time to automatically close this form (SGT)"
+                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              <div class="mt-1 text-[10px] text-slate-400 leading-snug">Closes form automatically &amp; adds deadline to default parent message.</div>
             </div>
           </div>
 
-          <!-- Compact Toggles + Attachment Chip -->
-          <div class="flex flex-wrap items-center gap-2 pt-1 text-xs">
-            <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="mode-toggle">
-              <button type="button" data-mode="caregiver_link" title="100% Free — Caregivers start via shared WhatsApp link (no Meta template fees)" class="${draft.dispatch_mode === 'caregiver_link' ? activeToggleCls : idleToggleCls}">WA Link (Free)</button>
-              <button type="button" data-mode="template_push" title="Paid Meta Utility template push — requires Meta billing &amp; approved templates" class="${draft.dispatch_mode === 'template_push' ? activeToggleCls : idleToggleCls}">WA Push</button>
+          <!-- Delivery Mode + Reference File Card (Separated View / Change / Remove controls) -->
+          <div class="pt-3 border-t border-slate-100 dark:border-neutral-800 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">WhatsApp Delivery Mode</span>
+              <div class="inline-flex rounded-xl bg-slate-100 dark:bg-neutral-900 p-0.5 font-bold" id="mode-toggle">
+                <button type="button" data-mode="caregiver_link" title="100% Free — Caregivers start via shared WhatsApp link (no Meta template fees)" class="${draft.dispatch_mode === 'caregiver_link' ? activeToggleCls : idleToggleCls}">WA Link (Free)</button>
+                <button type="button" data-mode="template_push" title="Paid Meta Utility template push — requires Meta billing &amp; approved templates" class="${draft.dispatch_mode === 'template_push' ? activeToggleCls : idleToggleCls}">WA Push</button>
+              </div>
             </div>
-            <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 hover:border-emerald-500 cursor-pointer font-bold text-slate-600 dark:text-neutral-300 transition-colors">
-              ${icon('clip', 'w-3.5 h-3.5 text-emerald-600')}
-              <span id="fb-file-status" class="truncate max-w-[160px] ${draft.drive_file_name ? 'text-emerald-600 dark:text-emerald-400' : ''}">${escapeHtml(draft.drive_file_name || 'Attach PDF / Image')}</span>
+
+            <div>
+              <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">Reference Attachment (Optional · Link-Viewable Without Login)</div>
               <input id="fb-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp" class="hidden" />
-            </label>
+              <div id="fb-attachment-bar"></div>
+            </div>
           </div>
         </div>
 
-        <!-- Recipients & Exclusions Card (Levels / Classes / Groups + Fuzzy Exclusions) -->
-        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-2.5">
-          <div class="flex items-center justify-between gap-2">
+        <!-- Recipients & Exclusions Card -->
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Recipients &amp; Exclusions</span>
-            <span class="text-[10px] font-semibold text-slate-400">Levels · Classes · Groups · Fuzzy Exclude</span>
+            <span class="text-[11px] font-semibold text-slate-400">Levels · Classes · Groups · Fuzzy Exclude</span>
           </div>
           <div id="fb-targeting-root"></div>
         </div>
 
         <!-- Questions -->
-        <div class="p-4 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-2.5">
-          <div class="flex items-center justify-between">
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3">
+          <div class="flex items-center justify-between gap-2">
             <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Questions (1 at a time)</span>
-            <button id="btn-add-q" type="button" class="px-2.5 py-1.5 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1">
-              ${icon('plus', 'w-3.5 h-3.5')} Add
+            <button id="btn-add-q" type="button" class="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1">
+              ${icon('plus', 'w-3.5 h-3.5')} Add Question
             </button>
           </div>
-          <div id="fb-questions-list" class="space-y-2.5"></div>
+          <div id="fb-questions-list" class="space-y-3"></div>
         </div>
       </div>
 
       <!-- Right: Compact WhatsApp Chat Preview -->
       <div class="lg:col-span-5 lg:sticky lg:top-16">
         <div class="rounded-2xl overflow-hidden border border-slate-200/80 dark:border-neutral-800 shadow-md bg-white dark:bg-neutral-950">
-          <div class="px-3.5 py-2.5 bg-emerald-700 text-white flex items-center justify-between">
+          <div class="px-4 py-3 bg-emerald-700 text-white flex items-center justify-between">
             <div class="flex items-center gap-2">
               <div class="w-7 h-7 rounded-full bg-white/20 flex items-center justify-center font-extrabold text-[11px]">WA</div>
               <div class="text-xs font-extrabold">WhatsApp Preview</div>
             </div>
             <div class="flex items-center gap-1">
-              <button id="prev-step-btn" type="button" title="Previous step" aria-label="Previous step" class="p-1 rounded-lg bg-white/15 hover:bg-white/25">${icon('chevLeft', 'w-4 h-4')}</button>
-              <button id="next-step-btn" type="button" title="Next step" aria-label="Next step" class="p-1 rounded-lg bg-white/15 hover:bg-white/25">${icon('chevRight', 'w-4 h-4')}</button>
+              <button id="prev-step-btn" type="button" title="Previous step" aria-label="Previous step" class="p-1.5 rounded-lg bg-white/15 hover:bg-white/25">${icon('chevLeft', 'w-4 h-4')}</button>
+              <button id="next-step-btn" type="button" title="Next step" aria-label="Next step" class="p-1.5 rounded-lg bg-white/15 hover:bg-white/25">${icon('chevRight', 'w-4 h-4')}</button>
             </div>
           </div>
-          <div id="wa-live-preview" class="wa-preview-bg p-3.5 min-h-[290px] max-h-[430px] overflow-y-auto space-y-2.5 text-xs"></div>
+          <div id="wa-live-preview" class="wa-preview-bg p-4 min-h-[300px] max-h-[460px] overflow-y-auto space-y-2.5 text-xs"></div>
         </div>
       </div>
     </div>
   `;
+
+  function renderAttachmentBar() {
+    const bar = document.getElementById('fb-attachment-bar');
+    if (!bar) return;
+
+    if (uploadingFile) {
+      bar.innerHTML = `
+        <div class="p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 font-bold flex items-center gap-2">
+          ${icon('sync', 'w-4 h-4 animate-spin')}
+          <span>Uploading file to Google Drive &amp; setting link-viewable permissions...</span>
+        </div>
+      `;
+      return;
+    }
+
+    if (!draft.drive_file_name) {
+      bar.innerHTML = `
+        <button type="button" id="btn-trigger-file-upload"
+          class="w-full sm:w-auto px-4 py-2.5 rounded-xl border border-dashed border-slate-300 dark:border-neutral-700 hover:border-emerald-500 bg-slate-50/70 dark:bg-black font-bold text-slate-600 dark:text-neutral-300 inline-flex items-center justify-center gap-2 transition-colors">
+          ${icon('clip', 'w-4 h-4 text-emerald-600')}
+          <span>Attach PDF / Image</span>
+        </button>
+      `;
+      bar.querySelector('#btn-trigger-file-upload')?.addEventListener('click', () => {
+        document.getElementById('fb-file')?.click();
+      });
+      return;
+    }
+
+    const viewHref = draft.drive_file_url || (draft.drive_file_id ? `https://drive.google.com/file/d/${encodeURIComponent(draft.drive_file_id)}/view?usp=sharing` : '');
+    bar.innerHTML = `
+      <div class="p-3 rounded-xl border border-teal-200 dark:border-teal-800/80 bg-teal-50/60 dark:bg-teal-950/30 space-y-2.5">
+        <div class="flex items-start gap-2">
+          <span class="mt-0.5 text-teal-600 dark:text-teal-400 shrink-0">${icon('pdf', 'w-4 h-4')}</span>
+          <div class="min-w-0 flex-1">
+            <div class="font-bold text-slate-900 dark:text-white break-all leading-snug">${escapeHtml(draft.drive_file_name)}</div>
+            <div class="text-[10px] text-teal-700 dark:text-teal-300 font-semibold">Anyone with link can view (no Google sign-in required)</div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          ${viewHref ? `
+            <a href="${escapeHtml(viewHref)}" target="_blank" rel="noopener" id="btn-view-attached-file"
+              class="px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-xs transition-colors">
+              ${icon('eye', 'w-3.5 h-3.5')}
+              <span>View File</span>
+              ${icon('ext', 'w-3 h-3')}
+            </a>
+          ` : ''}
+          <button type="button" id="btn-change-attached-file"
+            class="px-3 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:border-emerald-500 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+            ${icon('upload', 'w-3.5 h-3.5')}
+            <span>Change File</span>
+          </button>
+          <button type="button" id="btn-remove-attached-file" title="Remove attachment" aria-label="Remove attachment"
+            class="px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-neutral-950 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+            ${icon('trash', 'w-3.5 h-3.5')}
+            <span>Remove</span>
+          </button>
+        </div>
+      </div>
+    `;
+
+    bar.querySelector('#btn-change-attached-file')?.addEventListener('click', () => {
+      document.getElementById('fb-file')?.click();
+    });
+    bar.querySelector('#btn-remove-attached-file')?.addEventListener('click', async () => {
+      const ok = await customConfirm('Remove Attachment', `Remove "${draft.drive_file_name}" from this form?`, 'Remove', true);
+      if (!ok) return;
+      draft.drive_file_id = '';
+      draft.drive_file_url = '';
+      draft.drive_file_name = '';
+      draft.drive_file_mime = '';
+      draft.file_sha256 = '';
+      draft.wa_media_id = '';
+      draft.wa_media_uploaded_at = 0;
+      const inp = document.getElementById('fb-file');
+      if (inp) inp.value = '';
+      renderAttachmentBar();
+      renderPreview();
+      showToast('Attachment removed.', 'info');
+    });
+  }
 
   // Mount live Recipients & Exclusions widget
   let targetingWidget = null;
@@ -283,20 +386,20 @@ export async function renderFormBuilder(container, editFormId = null) {
       const hasBranch = Boolean(q.showIf?.questionId) || q.showBranch;
       const ansCnt = answeredCountByQid[q.id] || 0;
       return `
-        <div class="p-3 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2 transition-all" data-q-card="${idx}" data-q-idx="${idx}">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 flex-1 min-w-0">
+        <div class="p-3.5 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2.5 transition-all" data-q-card="${idx}" data-q-idx="${idx}">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 flex-1 min-w-[160px]">
               <button type="button" draggable="true" data-drag-handle="${idx}" title="Drag to reorder" aria-label="Drag to reorder question ${idx + 1}"
                 class="p-1 -ml-1 rounded-lg text-slate-400 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-grab active:cursor-grabbing touch-none shrink-0">
                 ${icon('grip', 'w-4 h-4')}
               </button>
               <span class="w-6 h-6 rounded-lg bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-400 text-[11px] font-extrabold flex items-center justify-center shrink-0">${idx + 1}</span>
               <input type="text" data-q-label="${idx}" value="${escapeHtml(q.shortLabel)}" placeholder="Short label" aria-label="Question label"
-                class="flex-1 min-w-0 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-bold" />
-              ${ansCnt > 0 ? `<span title="${ansCnt} caregiver(s) already answered this question" class="hidden sm:inline-flex px-1.5 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">${ansCnt} ans</span>` : ''}
+                class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs font-bold" />
+              ${ansCnt > 0 ? `<span title="${ansCnt} caregiver(s) already answered this question" class="px-2 py-0.5 rounded-md bg-amber-100 dark:bg-amber-950 text-amber-700 dark:text-amber-300 text-[10px] font-bold shrink-0">${ansCnt} ans</span>` : ''}
             </div>
-            <div class="flex items-center gap-1 shrink-0">
-              <select data-q-type="${idx}" aria-label="Question type" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-[11px] font-bold">
+            <div class="flex items-center gap-1.5 shrink-0">
+              <select data-q-type="${idx}" aria-label="Question type" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-[11px] font-bold">
                 <option value="consent" ${q.type === 'consent' ? 'selected' : ''}>Consent</option>
                 <option value="buttons" ${q.type === 'buttons' ? 'selected' : ''}>Buttons</option>
                 <option value="list" ${q.type === 'list' ? 'selected' : ''}>List</option>
@@ -321,21 +424,21 @@ export async function renderFormBuilder(container, editFormId = null) {
           </div>
 
           <textarea data-q-prompt="${idx}" rows="2" placeholder="Prompt sent to caregiver..."
-            class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs">${escapeHtml(q.prompt)}</textarea>
+            class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs leading-relaxed">${escapeHtml(q.prompt)}</textarea>
 
           ${showOpts ? `
             <input type="text" data-q-opts="${idx}" value="${escapeHtml((q.options || []).join(', '))}" placeholder="Options (comma-separated)"
-              class="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs" />
+              class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs" />
           ` : ''}
 
           ${priorQs.length && hasBranch ? `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pt-0.5">
-              <select data-q-cond-id="${idx}" class="px-2 py-1 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px]">
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+              <select data-q-cond-id="${idx}" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px]">
                 <option value="">Always show</option>
                 ${priorQs.map((pq, pIdx) => `<option value="${escapeHtml(pq.id)}" ${q.showIf?.questionId === pq.id ? 'selected' : ''}>If Q${pIdx + 1} (${escapeHtml(pq.shortLabel)}) =</option>`).join('')}
               </select>
               <input type="text" data-q-cond-val="${idx}" value="${escapeHtml(q.showIf?.equals || '')}" placeholder="Answer value (e.g. Yes)"
-                class="px-2 py-1 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px] ${q.showIf?.questionId ? '' : 'opacity-50'}" />
+                class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px] ${q.showIf?.questionId ? '' : 'opacity-50'}" />
             </div>
           ` : ''}
         </div>
@@ -561,7 +664,13 @@ export async function renderFormBuilder(container, editFormId = null) {
   function renderPreview() {
     const box = document.getElementById('wa-live-preview');
     const title = draft.title || 'Science Excursion';
-    const sender = draft.sender_label || 'Ms. Tan (4B)';
+    const sender = draft.sender_label || "Form Owner's Name";
+    const deadlineEpoch = draft.deadline_datetime
+      ? Math.floor(new Date(`${draft.deadline_datetime}:00+08:00`).getTime() / 1000)
+      : null;
+    const deadlineNote = deadlineEpoch && !Number.isNaN(deadlineEpoch)
+      ? `<div class="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">Closes: ${escapeHtml(formatDateTime(deadlineEpoch))}</div>`
+      : '';
     const totalSteps = draft.questions.length + 2;
     previewStep = Math.max(0, Math.min(previewStep, totalSteps - 1));
     const dots = Array.from({ length: totalSteps }, (_, i) =>
@@ -571,9 +680,10 @@ export async function renderFormBuilder(container, editFormId = null) {
     let bubbleHtml = '';
     if (previewStep === 0) {
       bubbleHtml = `
-        <div class="wa-bubble-bot max-w-[92%] rounded-2xl rounded-tl-xs p-3 shadow-xs space-y-2">
-          ${draft.drive_file_name ? `<div class="p-2 rounded-xl bg-slate-100 dark:bg-neutral-900 flex items-center gap-1.5 text-[11px] font-bold">${icon('pdf', 'w-3.5 h-3.5 text-teal-600')} <span class="truncate">${escapeHtml(draft.drive_file_name)}</span></div>` : ''}
-          <p class="leading-relaxed"><strong>${escapeHtml(title)}</strong><br/>From: ${escapeHtml(sender)} · For: <strong>Alex Lim</strong></p>
+        <div class="wa-bubble-bot max-w-[94%] rounded-2xl rounded-tl-xs p-3.5 shadow-xs space-y-2">
+          ${draft.drive_file_name ? `<div class="p-2 rounded-xl bg-slate-100 dark:bg-neutral-900 flex items-center gap-1.5 text-[11px] font-bold">${icon('pdf', 'w-3.5 h-3.5 text-teal-600')} <span class="break-all">${escapeHtml(draft.drive_file_name)}</span></div>` : ''}
+          <p class="leading-relaxed break-words"><strong>${escapeHtml(title)}</strong><br/>From: ${escapeHtml(sender)} · For: <strong>Alex Lim</strong></p>
+          ${deadlineNote}
           <div class="pt-2 border-t border-slate-200 dark:border-neutral-700 text-center text-emerald-600 dark:text-emerald-400 font-bold">Start Form</div>
         </div>
       `;
@@ -581,21 +691,21 @@ export async function renderFormBuilder(container, editFormId = null) {
       const q = draft.questions[previewStep - 1];
       const opts = q.options || [];
       bubbleHtml = `
-        <div class="wa-bubble-bot max-w-[92%] rounded-2xl rounded-tl-xs p-3 shadow-xs space-y-2">
-          <div class="text-[11px] text-slate-500"><strong>(${previewStep}/${draft.questions.length}) ${escapeHtml(title)}</strong> · Alex Lim</div>
-          <p class="leading-relaxed">${escapeHtml(q.prompt || '(Question prompt)')}</p>
+        <div class="wa-bubble-bot max-w-[94%] rounded-2xl rounded-tl-xs p-3.5 shadow-xs space-y-2">
+          <div class="text-[11px] text-slate-500 break-words"><strong>(${previewStep}/${draft.questions.length}) ${escapeHtml(title)}</strong> · Alex Lim</div>
+          <p class="leading-relaxed break-words">${escapeHtml(q.prompt || '(Question prompt)')}</p>
           ${['consent', 'buttons'].includes(q.type) ? `
-            <div class="pt-2 border-t border-slate-200 dark:border-neutral-700 flex flex-col gap-1">
-              ${opts.slice(0, 3).map((o) => `<div class="py-1.5 text-center rounded-lg bg-slate-50 dark:bg-neutral-900 text-emerald-600 dark:text-emerald-400 font-bold">${escapeHtml(o)}</div>`).join('')}
+            <div class="pt-2 border-t border-slate-200 dark:border-neutral-700 flex flex-col gap-1.5">
+              ${opts.slice(0, 3).map((o) => `<div class="py-1.5 px-2 text-center rounded-lg bg-slate-50 dark:bg-neutral-900 text-emerald-600 dark:text-emerald-400 font-bold break-words">${escapeHtml(o)}</div>`).join('')}
             </div>
           ` : `<div class="text-[11px] italic text-slate-400">Caregiver replies (${escapeHtml(q.type)})</div>`}
         </div>
       `;
     } else {
       bubbleHtml = `
-        <div class="wa-bubble-bot max-w-[92%] rounded-2xl rounded-tl-xs p-3 shadow-xs space-y-2">
+        <div class="wa-bubble-bot max-w-[94%] rounded-2xl rounded-tl-xs p-3.5 shadow-xs space-y-2">
           <p class="font-bold">Review &amp; Confirm</p>
-          <div class="space-y-1 text-[11px]">${draft.questions.map((q, i) => `<div>${i + 1}. <strong>${escapeHtml(q.shortLabel)}:</strong> …</div>`).join('')}</div>
+          <div class="space-y-1 text-[11px]">${draft.questions.map((q, i) => `<div class="break-words">${i + 1}. <strong>${escapeHtml(q.shortLabel)}:</strong> …</div>`).join('')}</div>
           <div class="pt-2 border-t border-slate-200 dark:border-neutral-700 grid grid-cols-2 gap-1.5 text-center font-bold text-emerald-600 dark:text-emerald-400">
             <div class="py-1.5 rounded-lg bg-slate-50 dark:bg-neutral-900">Confirm</div>
             <div class="py-1.5 rounded-lg bg-slate-50 dark:bg-neutral-900">Edit</div>
@@ -609,7 +719,19 @@ export async function renderFormBuilder(container, editFormId = null) {
 
   document.getElementById('fb-title')?.addEventListener('input', (e) => { draft.title = e.target.value; renderPreview(); });
   document.getElementById('fb-sender')?.addEventListener('input', (e) => { draft.sender_label = e.target.value; renderPreview(); });
-  document.getElementById('fb-deadline')?.addEventListener('change', (e) => { draft.deadline_date = e.target.value; renderPreview(); });
+  document.getElementById('fb-deadline')?.addEventListener('change', (e) => {
+    draft.deadline_datetime = e.target.value;
+    document.getElementById('fb-deadline-clear')?.classList.toggle('hidden', !draft.deadline_datetime);
+    renderPreview();
+  });
+  document.getElementById('fb-deadline-clear')?.addEventListener('click', () => {
+    draft.deadline_datetime = '';
+    const el = document.getElementById('fb-deadline');
+    if (el) el.value = '';
+    document.getElementById('fb-deadline-clear')?.classList.add('hidden');
+    renderPreview();
+  });
+
   document.getElementById('prev-step-btn')?.addEventListener('click', () => { previewStep = Math.max(0, previewStep - 1); renderPreview(); });
   document.getElementById('next-step-btn')?.addEventListener('click', () => { previewStep = Math.min(draft.questions.length + 1, previewStep + 1); renderPreview(); });
 
@@ -637,8 +759,8 @@ export async function renderFormBuilder(container, editFormId = null) {
       e.target.value = '';
       return;
     }
-    const statusEl = document.getElementById('fb-file-status');
-    statusEl.textContent = 'Uploading...';
+    uploadingFile = true;
+    renderAttachmentBar();
     const reader = new FileReader();
     reader.onload = async () => {
       const base64Data = String(reader.result || '').split(',')[1] || '';
@@ -646,6 +768,7 @@ export async function renderFormBuilder(container, editFormId = null) {
         method: 'POST',
         body: { formId: draft.id || undefined, fileName: file.name, mimeType: file.type || 'application/pdf', base64Data }
       });
+      uploadingFile = false;
       if (up.ok) {
         draft.drive_file_id = up.driveFileId || '';
         draft.drive_file_url = up.driveFileUrl || '';
@@ -654,30 +777,33 @@ export async function renderFormBuilder(container, editFormId = null) {
         draft.file_sha256 = up.fileSha256 || '';
         draft.wa_media_id = up.waMediaId || '';
         draft.wa_media_uploaded_at = up.waMediaUploadedAt || 0;
-        statusEl.textContent = draft.drive_file_name;
-        statusEl.className = 'truncate max-w-[160px] text-emerald-600 dark:text-emerald-400';
+        renderAttachmentBar();
         renderPreview();
-        showToast('Attached to Drive.', 'success');
+        showToast('File uploaded & set to link-viewable.', 'success');
       } else {
-        statusEl.textContent = draft.drive_file_name || 'Attach PDF / Image';
+        renderAttachmentBar();
         showToast(up.error || 'Upload failed', 'error');
       }
+      e.target.value = '';
     };
     reader.readAsDataURL(file);
   });
 
   async function saveForm(andSend) {
     if (!draft.title.trim()) { showToast('Enter a form title.', 'warning'); return; }
+    if (!draft.sender_label.trim()) {
+      showToast("Enter the Form Owner's Name.", 'warning');
+      document.getElementById('fb-sender')?.focus();
+      return;
+    }
     if (draft.questions.some((q) => !q.prompt.trim())) { showToast('Fill every question prompt.', 'warning'); return; }
 
-    // Safeguard: validate targeting before Save & Send if user configured exclusions that wiped out everyone
     const targetEval = targetingWidget ? targetingWidget.getEvaluation() : null;
     if (targetEval?.isAllExcluded) {
       await customAlert('All Included Students Excluded', 'Your exclusion list removes 100% of the included students (0 final recipients). Please adjust Recipients & Exclusions first.', 'error');
       return;
     }
 
-    // Safeguard for already-sent forms: warn clearly if edits alter questions that already have responses
     if (isSentForm) {
       const activeWarnings = [];
       for (const q of draft.questions) {
@@ -709,7 +835,15 @@ export async function renderFormBuilder(container, editFormId = null) {
       if (!ok) return;
     }
 
-    const deadlineAt = draft.deadline_date ? Math.floor(new Date(draft.deadline_date + 'T23:59:00+08:00').getTime() / 1000) : null;
+    let deadlineAt = null;
+    if (draft.deadline_datetime) {
+      const isoWithTz = draft.deadline_datetime.length === 16
+        ? `${draft.deadline_datetime}:00+08:00`
+        : `${draft.deadline_datetime}+08:00`;
+      const parsedMs = new Date(isoWithTz).getTime();
+      if (!Number.isNaN(parsedMs)) deadlineAt = Math.floor(parsedMs / 1000);
+    }
+
     const cleanQuestions = draft.questions.map(({ showBranch, ...q }) => q);
     const targetConfig = targetingWidget ? targetingWidget.getConfig() : draft.target_config;
 
@@ -748,6 +882,7 @@ export async function renderFormBuilder(container, editFormId = null) {
   document.getElementById('btn-save-draft')?.addEventListener('click', () => saveForm(false));
   document.getElementById('btn-save-and-send')?.addEventListener('click', () => saveForm(true));
 
+  renderAttachmentBar();
   renderQuestions();
   renderPreview();
 }

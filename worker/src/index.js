@@ -219,6 +219,12 @@ function parseCookies(cookieHeader) {
 // SETTINGS & BOOTSTRAP
 // =========================================================
 
+const DEFAULT_SHARE_MESSAGE =
+  'Please complete the consent form "{{title}}" via WhatsApp by tapping this link and sending the pre-filled message:\n' +
+  '{{link}}\n' +
+  '{{deadline_line}}' +
+  '(Or message: START {{code}})';
+
 async function getSetting(env, key, fallback = '') {
   const row = await env.DB.prepare('SELECT value FROM settings WHERE key = ?').bind(key).first();
   return row ? row.value : fallback;
@@ -228,6 +234,66 @@ async function setSetting(env, key, value) {
   await env.DB.prepare(
     'INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at'
   ).bind(key, String(value ?? ''), nowSec()).run();
+}
+
+async function deleteSetting(env, key) {
+  await env.DB.prepare('DELETE FROM settings WHERE key = ?').bind(key).run();
+}
+
+async function getFormShareMessage(env, formId) {
+  return getSetting(env, `form_share_msg:${formId}`, '');
+}
+
+async function getAllFormShareMessages(env) {
+  const { results } = await env.DB.prepare(`SELECT key, value FROM settings WHERE key LIKE 'form_share_msg:%'`).all();
+  const map = {};
+  for (const r of results || []) {
+    map[r.key.slice('form_share_msg:'.length)] = r.value;
+  }
+  return map;
+}
+
+async function enforceAutoCloseForms(env, specificFormId = null) {
+  const ts = nowSec();
+  const query = specificFormId
+    ? `SELECT * FROM forms WHERE id = ? AND status = 'active' AND deadline_at IS NOT NULL AND deadline_at > 0 AND deadline_at <= ?`
+    : `SELECT * FROM forms WHERE status = 'active' AND deadline_at IS NOT NULL AND deadline_at > 0 AND deadline_at <= ?`;
+  const stmt = specificFormId ? env.DB.prepare(query).bind(specificFormId, ts) : env.DB.prepare(query).bind(ts);
+  const { results: expired } = await stmt.all();
+  if (!expired || expired.length === 0) return 0;
+
+  let closedCount = 0;
+  for (const f of expired) {
+    const upd = await env.DB.prepare(
+      `UPDATE forms SET status = 'closed', updated_at = ? WHERE id = ? AND status = 'active'`
+    ).bind(ts, f.id).run();
+    if (!upd?.meta?.changes) continue;
+    closedCount++;
+    await recordAuditEvent(env, {
+      form_id: f.id,
+      action: 'FORM_AUTO_CLOSED',
+      value_text: `Auto-closed at scheduled deadline (${isoFromSec(f.deadline_at)}) for "${f.title}"`
+    });
+    const questions = safeJsonParse(f.questions_json, []);
+    await enqueueOutbox(env, 'Forms', 'upsert', f.id, {
+      form_id: f.id,
+      short_code: f.short_code,
+      title: f.title,
+      sender_label: f.sender_label,
+      created_by: f.created_by,
+      deadline_utc: isoFromSec(f.deadline_at),
+      dual_caregiver_mode: 'either',
+      dispatch_mode: f.dispatch_mode || 'caregiver_link',
+      drive_file_name: f.drive_file_name || '',
+      drive_file_url: f.drive_file_url || '',
+      file_sha256: f.file_sha256 || '',
+      wa_media_id: f.wa_media_id || '',
+      status: 'closed',
+      question_count: questions.length,
+      updated_utc: new Date().toISOString()
+    });
+  }
+  return closedCount;
 }
 
 async function getAllSettings(env) {
@@ -242,6 +308,7 @@ async function getAllSettings(env) {
     wa_template_invite_text: map.wa_template_invite_text || 'consent_invite_text',
     wa_template_reminder: map.wa_template_reminder || 'consent_reminder',
     wa_template_lang: map.wa_template_lang || 'en',
+    default_share_message: map.default_share_message || DEFAULT_SHARE_MESSAGE,
     google_client_id: map.google_client_id || env.GOOGLE_CLIENT_ID || '',
     gas_spreadsheet_url: map.gas_spreadsheet_url || '',
     gas_last_sync_at: map.gas_last_sync_at || '',
@@ -1240,6 +1307,7 @@ async function processWebhookPayload(env, rawBody) {
 }
 
 async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
+  await enforceAutoCloseForms(env);
   const ts = nowSec();
   // Extend 24h customer service window for all open sessions of this caregiver
   await env.DB.prepare(
@@ -2177,7 +2245,15 @@ async function handleProxyRequest(request, env) {
         redirect: 'manual',
         cf: { cacheTtlByStatus: { '200-299': 30, '400-499': 0, '500-599': 0 } }
       });
-      const isStaticAsset = url.pathname === '/' || url.pathname.startsWith('/js/') || url.pathname.startsWith('/css/') || url.pathname === '/backend/config.js';
+      const isStaticAsset =
+        url.pathname === '/' ||
+        url.pathname.startsWith('/js/') ||
+        url.pathname.startsWith('/css/') ||
+        url.pathname.startsWith('/assets/') ||
+        url.pathname.startsWith('/media/') ||
+        url.pathname === '/changelog.json' ||
+        url.pathname === '/version.json' ||
+        url.pathname === '/backend/config.js';
       if (upstream.status < 500 && upstream.status !== 429 && !(isStaticAsset && upstream.status === 404)) {
         const headers = new Headers(upstream.headers);
         headers.set('X-Consent-Backend', 'ai-studio');
@@ -2456,67 +2532,138 @@ async function handleApi(request, env, ctx) {
     return jsonResp({ ok: true }, 200, request, env);
   }
 
-  if (path === '/api/directory/import-csv' && method === 'POST') {
+  if ((path === '/api/directory/import-csv' || path === '/api/directory/import') && method === 'POST') {
     const body = await request.json().catch(() => ({}));
     const rows = Array.isArray(body.rows) ? body.rows : [];
     const defaultCC = await getSetting(env, 'default_country_code', '65');
     const ts = nowSec();
     let importedStudents = 0;
+    let updatedStudents = 0;
     let linkedCaregivers = 0;
+    let linkedGroups = 0;
     const errors = [];
 
+    // Preload existing groups by lowercase name for clean group assignment
+    const { results: existingGroups } = await env.DB.prepare('SELECT id, name FROM groups').all();
+    const groupByLower = new Map((existingGroups || []).map((g) => [String(g.name || '').trim().toLowerCase(), g.id]));
+
     for (let idx = 0; idx < rows.length; idx++) {
-      const r = rows[idx];
+      const r = rows[idx] || {};
       const fullName = String(r.student_name || r.full_name || '').trim();
       const className = String(r.class_name || r.class || '').trim();
       if (!fullName || !className) {
-        errors.push(`Row ${idx + 1}: Missing student_name or class_name`);
+        errors.push(`Row ${idx + 1}: Missing student name or class`);
         continue;
       }
-      const studentId = genId('stu');
-      await env.DB.prepare(
-        `INSERT INTO students (id, student_code, full_name, class_name, grade, academic_year, status, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`
-      ).bind(studentId, String(r.student_code || ''), fullName, className, String(r.grade || ''), String(r.academic_year || new Date().getFullYear()), ts, ts).run();
-      importedStudents++;
+      const gradeVal = String(r.grade || r.level || '').trim();
+      const stuCode = String(r.student_code || '').trim();
+      const acadYear = String(r.academic_year || new Date().getFullYear()).trim();
 
-      const cgPairs = [
-        { name: r.caregiver1_name || r.caregiver_name, phone: r.caregiver1_phone || r.phone, rel: r.caregiver1_rel || 'Parent/Guardian', primary: 1 },
-        { name: r.caregiver2_name, phone: r.caregiver2_phone, rel: r.caregiver2_rel || 'Parent/Guardian', primary: 0 }
-      ];
+      // Upsert by (LOWER(full_name), LOWER(class_name)) among active students to prevent duplicate rows on re-import
+      const existingStu = await env.DB.prepare(
+        `SELECT id FROM students WHERE status = 'active' AND LOWER(full_name) = ? AND LOWER(class_name) = ? LIMIT 1`
+      ).bind(fullName.toLowerCase(), className.toLowerCase()).first();
+
+      let studentId = '';
+      if (existingStu) {
+        studentId = existingStu.id;
+        await env.DB.prepare(
+          `UPDATE students SET student_code = COALESCE(NULLIF(?, ''), student_code),
+           grade = COALESCE(NULLIF(?, ''), grade), academic_year = ?, updated_at = ? WHERE id = ?`
+        ).bind(stuCode, gradeVal, acadYear, ts, studentId).run();
+        updatedStudents++;
+      } else {
+        studentId = genId('stu');
+        await env.DB.prepare(
+          `INSERT INTO students (id, student_code, full_name, class_name, grade, academic_year, status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?)`
+        ).bind(studentId, stuCode, fullName, className, gradeVal, acadYear, ts, ts).run();
+        importedStudents++;
+      }
+
+      // Build unlimited caregivers list from either `r.caregivers` array or caregiver1/2/... flat fields
+      const cgPairs = [];
+      if (Array.isArray(r.caregivers) && r.caregivers.length > 0) {
+        r.caregivers.forEach((c, cIdx) => {
+          cgPairs.push({
+            name: c.full_name || c.name || '',
+            phone: c.phone_e164 || c.phone || '',
+            rel: c.relationship || c.rel || 'Parent/Guardian',
+            primary: cIdx === 0 ? 1 : 0
+          });
+        });
+      } else {
+        cgPairs.push(
+          { name: r.caregiver1_name || r.caregiver_name, phone: r.caregiver1_phone || r.phone, rel: r.caregiver1_rel || 'Parent/Guardian', primary: 1 },
+          { name: r.caregiver2_name, phone: r.caregiver2_phone, rel: r.caregiver2_rel || 'Parent/Guardian', primary: 0 }
+        );
+        for (let k = 3; k <= 10; k++) {
+          if (r[`caregiver${k}_phone`] || r[`caregiver${k}_name`]) {
+            cgPairs.push({
+              name: r[`caregiver${k}_name`],
+              phone: r[`caregiver${k}_phone`],
+              rel: r[`caregiver${k}_rel`] || 'Caregiver',
+              primary: 0
+            });
+          }
+        }
+      }
+
       for (const pair of cgPairs) {
         const phone = normalizePhoneE164(pair.phone, defaultCC);
         if (!phone) continue;
         let cg = await env.DB.prepare('SELECT id, full_name FROM caregivers WHERE phone_e164 = ?').bind(phone).first();
         const cgId = cg ? cg.id : genId('cg');
+        const resolvedCgName = String(pair.name || cg?.full_name || 'Parent/Guardian').trim();
         if (!cg) {
           await env.DB.prepare(
             `INSERT INTO caregivers (id, full_name, phone_e164, preferred_lang, opt_in_status, created_at, updated_at)
              VALUES (?, ?, ?, 'en', 'opted_in', ?, ?)`
-          ).bind(cgId, String(pair.name || 'Parent/Guardian').trim(), phone, ts, ts).run();
+          ).bind(cgId, resolvedCgName, phone, ts, ts).run();
+        } else if (pair.name && String(pair.name).trim()) {
+          await env.DB.prepare('UPDATE caregivers SET full_name = ?, updated_at = ? WHERE id = ?')
+            .bind(String(pair.name).trim(), ts, cgId).run();
         }
         await env.DB.prepare(
           `INSERT OR REPLACE INTO student_caregivers (student_id, caregiver_id, relationship, is_primary) VALUES (?, ?, ?, ?)`
-        ).bind(studentId, cgId, pair.rel, pair.primary).run();
+        ).bind(studentId, cgId, String(pair.rel || 'Parent/Guardian').trim(), pair.primary).run();
         linkedCaregivers++;
 
         await enqueueOutbox(env, 'Directory', 'upsert', `${studentId}_${cgId}`, {
           student_id: studentId,
-          student_code: String(r.student_code || ''),
+          student_code: stuCode,
           student_name: fullName,
           class_name: className,
-          grade: String(r.grade || ''),
+          grade: gradeVal,
           caregiver_id: cgId,
-          caregiver_name: String(pair.name || cg?.full_name || 'Parent/Guardian').trim(),
+          caregiver_name: resolvedCgName,
           phone_e164: phone,
-          relationship: pair.rel,
+          relationship: String(pair.rel || 'Parent/Guardian').trim(),
           preferred_lang: 'en',
           opt_in_status: 'opted_in',
           updated_utc: new Date().toISOString()
         });
       }
+
+      // Optional comma/semicolon-separated groups
+      const rawGroups = Array.isArray(r.groups)
+        ? r.groups
+        : String(r.groups || '').split(/[;,]/).map((g) => g.trim()).filter(Boolean);
+      for (const gName of rawGroups) {
+        const gKey = gName.toLowerCase();
+        let gid = groupByLower.get(gKey);
+        if (!gid) {
+          gid = genId('grp');
+          await env.DB.prepare(
+            `INSERT INTO groups (id, name, type, owner_user_id, created_at, updated_at) VALUES (?, ?, 'custom', ?, ?, ?)`
+          ).bind(gid, gName, user.id, ts, ts).run();
+          groupByLower.set(gKey, gid);
+        }
+        await env.DB.prepare('INSERT OR IGNORE INTO group_members (group_id, student_id) VALUES (?, ?)').bind(gid, studentId).run();
+        linkedGroups++;
+      }
     }
-    return jsonResp({ ok: true, importedStudents, linkedCaregivers, errors }, 200, request, env);
+    return jsonResp({ ok: true, importedStudents, updatedStudents, linkedCaregivers, linkedGroups, errors }, 200, request, env);
   }
 
   if (path === '/api/directory/groups' && method === 'POST') {
@@ -2548,11 +2695,14 @@ async function handleApi(request, env, ctx) {
 
   // ---------- FORMS & DISPATCH ----------
   if (path === '/api/forms' && method === 'GET') {
+    await enforceAutoCloseForms(env);
     const query = user.role === 'admin'
       ? `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by ORDER BY f.updated_at DESC`
       : `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by WHERE f.created_by = ? ORDER BY f.updated_at DESC`;
     const stmt = user.role === 'admin' ? env.DB.prepare(query) : env.DB.prepare(query).bind(user.id);
     const { results: forms } = await stmt.all();
+    const shareMsgMap = await getAllFormShareMessages(env);
+    const settings = await getAllSettings(env);
 
     const { results: stats } = await env.DB.prepare(
       `SELECT form_id,
@@ -2570,9 +2720,10 @@ async function handleApi(request, env, ctx) {
       ...f,
       questions: safeJsonParse(f.questions_json, []),
       target_config: parseTargetConfig(f.target_summary),
+      share_message: shareMsgMap[f.id] || '',
       stats: statMap[f.id] || { total: 0, completed: 0, declined: 0, in_progress: 0, failed: 0, alerts: 0 }
     }));
-    return jsonResp({ ok: true, forms: enriched }, 200, request, env);
+    return jsonResp({ ok: true, forms: enriched, defaultShareMessage: settings.default_share_message }, 200, request, env);
   }
 
   if (path === '/api/forms/upload-reference' && method === 'POST') {
@@ -2693,12 +2844,18 @@ async function handleApi(request, env, ctx) {
     }
 
     const ts = nowSec();
-    await env.DB.prepare(`UPDATE forms SET status = ?, updated_at = ? WHERE id = ?`).bind(nextStatus, ts, formId).run();
+    let clearedPastDeadline = false;
+    if (nextStatus === 'active' && form.deadline_at && Number(form.deadline_at) <= ts) {
+      await env.DB.prepare(`UPDATE forms SET status = ?, deadline_at = NULL, updated_at = ? WHERE id = ?`).bind(nextStatus, ts, formId).run();
+      clearedPastDeadline = true;
+    } else {
+      await env.DB.prepare(`UPDATE forms SET status = ?, updated_at = ? WHERE id = ?`).bind(nextStatus, ts, formId).run();
+    }
 
     await recordAuditEvent(env, {
       form_id: formId,
       action: nextStatus === 'closed' ? 'FORM_CLOSED' : 'FORM_REOPENED',
-      value_text: `By ${user.email}: "${form.title}" (${form.status} -> ${nextStatus})`
+      value_text: `By ${user.email}: "${form.title}" (${form.status} -> ${nextStatus})${clearedPastDeadline ? ' [cleared past auto-close time]' : ''}`
     });
 
     const questions = safeJsonParse(form.questions_json, []);
@@ -2708,7 +2865,7 @@ async function handleApi(request, env, ctx) {
       title: form.title,
       sender_label: form.sender_label,
       created_by: user.email,
-      deadline_utc: isoFromSec(form.deadline_at),
+      deadline_utc: clearedPastDeadline ? '' : isoFromSec(form.deadline_at),
       dual_caregiver_mode: 'either',
       dispatch_mode: form.dispatch_mode || 'caregiver_link',
       drive_file_name: form.drive_file_name || '',
@@ -2720,13 +2877,33 @@ async function handleApi(request, env, ctx) {
       updated_utc: new Date().toISOString()
     });
 
-    return jsonResp({ ok: true, id: formId, status: nextStatus }, 200, request, env);
+    return jsonResp({ ok: true, id: formId, status: nextStatus, clearedPastDeadline }, 200, request, env);
+  }
+
+  // Auto-save Per-Form Custom Caregiver Share Message
+  const shareMsgMatch = path.match(/^\/api\/forms\/([^/]+)\/share-message$/);
+  if (shareMsgMatch && (method === 'PUT' || method === 'POST')) {
+    const formId = decodeURIComponent(shareMsgMatch[1]);
+    const form = await env.DB.prepare('SELECT id, created_by FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+    const body = await request.json().catch(() => ({}));
+    const msg = String(body.message ?? '');
+    if (body.reset || !msg.trim()) {
+      await deleteSetting(env, `form_share_msg:${formId}`);
+      return jsonResp({ ok: true, id: formId, message: '', reset: true }, 200, request, env);
+    }
+    await setSetting(env, `form_share_msg:${formId}`, msg);
+    return jsonResp({ ok: true, id: formId, message: msg, savedAt: nowSec() }, 200, request, env);
   }
 
   // Send Form in 1 Click (Supports Levels, Classes, Groups, Students + Exclusions)
   const sendMatch = path.match(/^\/api\/forms\/([^/]+)\/send$/);
   if (sendMatch && method === 'POST') {
     const formId = decodeURIComponent(sendMatch[1]);
+    await enforceAutoCloseForms(env, formId);
     const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
     if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
     if (user.role !== 'admin' && form.created_by !== user.id) {
@@ -2853,6 +3030,7 @@ async function handleApi(request, env, ctx) {
       else ctx.waitUntil(drainDispatchQueue(env, 25));
     }
 
+    const savedShareMsg = await getFormShareMessage(env, formId);
     return jsonResp({
       ok: true,
       queuedSessions,
@@ -2864,6 +3042,10 @@ async function handleApi(request, env, ctx) {
       dispatchMode: form.dispatch_mode,
       shortCode: form.short_code,
       formTitle: form.title,
+      senderLabel: form.sender_label,
+      deadlineAt: form.deadline_at || null,
+      shareMessage: savedShareMsg,
+      defaultShareMessage: settings.default_share_message,
       waConfigured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN),
       caregiverStartLink: settings.wa_display_phone
         ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
@@ -2875,6 +3057,7 @@ async function handleApi(request, env, ctx) {
   const retryMatch = path.match(/^\/api\/forms\/([^/]+)\/retry-failed$/);
   if (retryMatch && method === 'POST') {
     const formId = decodeURIComponent(retryMatch[1]);
+    await enforceAutoCloseForms(env, formId);
     const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
     if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
     if (user.role !== 'admin' && form.created_by !== user.id) {
@@ -2991,6 +3174,7 @@ async function handleApi(request, env, ctx) {
   const remindMatch = path.match(/^\/api\/forms\/([^/]+)\/remind$/);
   if (remindMatch && method === 'POST') {
     const formId = decodeURIComponent(remindMatch[1]);
+    await enforceAutoCloseForms(env, formId);
     const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
     if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
     if (user.role !== 'admin' && form.created_by !== user.id) {
@@ -3052,6 +3236,7 @@ async function handleApi(request, env, ctx) {
   const dashMatch = path.match(/^\/api\/forms\/([^/]+)\/dashboard$/);
   if (dashMatch && method === 'GET') {
     const formId = decodeURIComponent(dashMatch[1]);
+    await enforceAutoCloseForms(env, formId);
     const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
     if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
     if (user.role !== 'admin' && form.created_by !== user.id) {
@@ -3095,10 +3280,11 @@ async function handleApi(request, env, ctx) {
 
     const tip = await env.DB.prepare('SELECT entry_hash FROM audit_events WHERE form_id = ? ORDER BY seq DESC LIMIT 1').bind(formId).first();
     const settings = await getAllSettings(env);
+    const savedShareMsg = await getFormShareMessage(env, formId);
 
     return jsonResp({
       ok: true,
-      form: { ...form, questions, target_config: parseTargetConfig(form.target_summary) },
+      form: { ...form, questions, target_config: parseTargetConfig(form.target_summary), share_message: savedShareMsg },
       funnel,
       questionStats: Object.values(questionStats),
       sessions: (sessions || []).map((s) => ({
@@ -3107,6 +3293,7 @@ async function handleApi(request, env, ctx) {
         confirmed_utc: isoFromSec(s.confirmed_at)
       })),
       chainTipHash: tip?.entry_hash || '',
+      defaultShareMessage: settings.default_share_message,
       caregiverStartLink: settings.wa_display_phone
         ? `https://wa.me/${settings.wa_display_phone.replace(/\D/g, '')}?text=${encodeURIComponent('START ' + form.short_code)}`
         : ''
@@ -3206,12 +3393,27 @@ async function handleApi(request, env, ctx) {
     const allowedKeys = [
       'school_name', 'default_country_code', 'wa_display_phone',
       'wa_template_invite_doc', 'wa_template_invite_text', 'wa_template_reminder',
-      'wa_template_lang', 'google_client_id'
+      'wa_template_lang', 'default_share_message', 'google_client_id'
     ];
     for (const k of allowedKeys) {
       if (body[k] !== undefined) await setSetting(env, k, body[k]);
     }
     return jsonResp({ ok: true, settings: await getAllSettings(env) }, 200, request, env);
+  }
+
+  if (path === '/api/admin/fix-file-permissions' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    const gasRes = await callSignedGas(env, 'ensureReferenceFilesPublic', {});
+    if (!gasRes.ok) return jsonResp({ ok: false, error: gasRes.error || 'Failed to update Drive permissions' }, 502, request, env);
+    const { results: formsWithFiles } = await env.DB.prepare(
+      `SELECT id, drive_file_id FROM forms WHERE drive_file_id IS NOT NULL AND drive_file_id != ''`
+    ).all();
+    const ts = nowSec();
+    for (const f of formsWithFiles || []) {
+      const publicUrl = `https://drive.google.com/file/d/${f.drive_file_id}/view?usp=sharing`;
+      await env.DB.prepare('UPDATE forms SET drive_file_url = ?, updated_at = ? WHERE id = ?').bind(publicUrl, ts, f.id).run();
+    }
+    return jsonResp({ ok: true, driveUpdated: gasRes.updatedCount || 0, formsUpdated: (formsWithFiles || []).length, files: gasRes.files || [] }, 200, request, env);
   }
 
   if (path === '/api/admin/users' && method === 'POST') {
@@ -3339,6 +3541,7 @@ async function issueSessionResponse(user, request, env) {
 }
 
 async function handlePublicFallbackForm(request, env, method, token) {
+  await enforceAutoCloseForms(env);
   const session = await env.DB.prepare(
     `SELECT s.*, st.full_name AS student_name, st.class_name, cg.full_name AS caregiver_name,
             f.title, f.description, f.sender_label, f.status AS form_status, f.drive_file_name, f.drive_file_url,
@@ -3539,6 +3742,7 @@ export default {
 
   async scheduled(event, env, ctx) {
     ctx.waitUntil((async () => {
+      await enforceAutoCloseForms(env);
       await drainDispatchQueue(env, MAX_CRON_DISPATCH_BATCH);
       await drainSyncOutbox(env, MAX_CRON_SYNC_BATCH);
       // Prune processed_wamids older than 7 days

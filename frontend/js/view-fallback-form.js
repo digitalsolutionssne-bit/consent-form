@@ -116,7 +116,7 @@ export async function renderFallbackFormView(container, token) {
                   class="w-full text-left p-3.5 rounded-xl border border-slate-200 dark:border-neutral-700 hover:border-emerald-500 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/30 transition-colors flex items-center justify-between gap-3">
                   <div class="min-w-0">
                     <div class="text-xs font-extrabold text-slate-900 dark:text-white">${idx + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</div>
-                    <div class="mt-0.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold truncate">${escapeHtml(val)}</div>
+                    <div class="mt-0.5 text-xs text-emerald-700 dark:text-emerald-400 font-semibold break-words">${escapeHtml(val)}</div>
                   </div>
                   <span class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-neutral-900 text-xs font-bold text-slate-700 dark:text-neutral-200">
                     Change ${icon('chevRight', 'w-3.5 h-3.5')}

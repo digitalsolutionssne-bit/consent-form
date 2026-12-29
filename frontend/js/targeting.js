@@ -557,9 +557,9 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
                       <button type="button" data-pick-exc-bucket="${escapeHtml(b.kind)}" data-pick-exc-key="${escapeHtml(b.key)}"
                         class="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-rose-50/70 dark:hover:bg-rose-950/30 transition-colors">
                         <div class="min-w-0">
-                          <div class="font-bold flex items-center gap-1.5 truncate">
+                          <div class="font-bold flex flex-wrap items-center gap-1.5">
                             <span class="px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 text-[9px] uppercase font-extrabold">Full ${escapeHtml(b.kind)}</span>
-                            <span class="truncate">${escapeHtml(b.label)}</span>
+                            <span class="break-words">${escapeHtml(b.label)}</span>
                           </div>
                           <div class="text-[10px] text-slate-400">${escapeHtml(b.sub)}</div>
                         </div>
@@ -572,8 +572,8 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
                       <button type="button" data-pick-exc-student="${escapeHtml(r.student.id)}"
                         class="w-full px-3 py-2 flex items-center justify-between gap-2 text-left hover:bg-rose-50/70 dark:hover:bg-rose-950/30 transition-colors">
                         <div class="min-w-0">
-                          <div class="font-bold truncate">${escapeHtml(r.student.full_name)}</div>
-                          <div class="text-[10px] text-slate-400 truncate">
+                          <div class="font-bold break-words">${escapeHtml(r.student.full_name)}</div>
+                          <div class="text-[10px] text-slate-400 break-words">
                             ${escapeHtml(r.student.class_name)} · ${escapeHtml(r.student.level)}
                             ${r.student.groups.length ? `· ${escapeHtml(r.student.groups.map((g) => g.name).join(', '))}` : ''}
                           </div>
@@ -719,7 +719,7 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
                     <div class="space-y-1">
                       ${ev.finalStudents.map((s) => `
                         <div class="flex items-center justify-between gap-2 py-0.5">
-                          <span class="truncate"><strong>${escapeHtml(s.full_name)}</strong> <span class="text-slate-400">(${escapeHtml(s.class_name)} · ${escapeHtml(s.level)})</span></span>
+                          <span class="break-words"><strong>${escapeHtml(s.full_name)}</strong> <span class="text-slate-400">(${escapeHtml(s.class_name)} · ${escapeHtml(s.level)})</span></span>
                           <span class="shrink-0 text-[10px] font-bold ${existingSentStudentIds.has(s.id) ? 'text-sky-500' : (existingFailedStudentIds.has(s.id) ? 'text-rose-500' : (s.activeCaregivers.length ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-500'))}">
                             ${existingSentStudentIds.has(s.id) ? 'Already sent' : (existingFailedStudentIds.has(s.id) ? 'Retry failed' : (s.activeCaregivers.length ? `${s.activeCaregivers.length} CG` : 'No CG'))}
                           </span>
@@ -734,7 +734,7 @@ export function mountTargetingWidget(containerEl, { directory, initialConfig, ex
                     <div class="space-y-1">
                       ${ev.excludedStudents.map(({ student: s, reasons }) => `
                         <div class="flex items-center justify-between gap-2 py-0.5">
-                          <span class="truncate line-through text-slate-400">${escapeHtml(s.full_name)} (${escapeHtml(s.class_name)})</span>
+                          <span class="break-words line-through text-slate-400">${escapeHtml(s.full_name)} (${escapeHtml(s.class_name)})</span>
                           <div class="flex items-center gap-1.5 shrink-0">
                             <span class="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-950/60 text-rose-600 dark:text-rose-300 text-[10px] font-semibold">${escapeHtml(reasons.join(', '))}</span>
                             ${state.exclude.students.includes(s.id) ? `<button type="button" data-rm-exc-student="${escapeHtml(s.id)}" class="text-[10px] font-bold text-emerald-600 hover:underline">Restore</button>` : ''}
