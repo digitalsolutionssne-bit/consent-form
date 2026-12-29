@@ -4,7 +4,13 @@ import { apiRequest, getExportCsvUrl, getStoredToken } from './api.js';
 import { AppState } from './state.js';
 import { customAlert, customConfirm, escapeHtml, formatDateTime, icon, openCustomModal, showToast, statusBadge } from './ui.js';
 import { LiveSync } from './live-sync.js';
-import { mountTargetingWidget } from './targeting.js';
+import { deriveStudentLevel, mountTargetingWidget } from './targeting.js';
+import {
+  getAnswerText,
+  loadDashboardLayout,
+  normalizeStatusGroup,
+  renderVisualizationStudio
+} from './dashboard-viz.js';
 
 export async function renderDashboardList(container) {
   container.innerHTML = `
@@ -326,14 +332,33 @@ export async function renderFormAnalytics(container, formId) {
     return;
   }
 
-  const { form, funnel, questionStats, sessions, chainTipHash, caregiverStartLink } = res;
+  const { form, funnel, sessions, chainTipHash, caregiverStartLink } = res;
   let statusFilter = 'all';
   let searchQuery = '';
+  let chartFilter = null; // { metric, value, label }
+  let sortCol = null; // 'student' | 'class' | 'caregiver' | 'status' | 'q:<id>'
+  let sortDir = null; // 'asc' | 'desc' | null
+  let customizeMode = false;
 
   const pendingCount = funnel.queued + funnel.sent + funnel.delivered + funnel.read + funnel.in_progress;
   const issueCount = funnel.declined + funnel.failed;
   const questions = Array.isArray(form.questions) ? form.questions : [];
-  const totalCols = 4 + questions.length;
+  const qById = new Map(questions.map((q) => [q.id, q]));
+  const totalCols = 5 + questions.length;
+  let dashLayout = loadDashboardLayout(formId, questions);
+
+  const STATUS_RANK = {
+    completed: 1,
+    declined: 2,
+    awaiting_confirmation: 3,
+    in_progress: 4,
+    read: 5,
+    delivered: 6,
+    sent: 7,
+    queued: 8,
+    failed: 9,
+    superseded: 10
+  };
 
   container.innerHTML = `
     <div class="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
@@ -357,7 +382,11 @@ export async function renderFormAnalytics(container, formId) {
       </div>
 
       <!-- Compact Icon Action Toolbar -->
-      <div class="flex items-center gap-1.5 shrink-0">
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        <button id="btn-customize-dash" type="button" title="Customize Dashboard & Charts" aria-label="Customize Dashboard"
+          class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+          ${icon('sliders', 'w-4 h-4')} <span class="hidden md:inline">Customize</span>
+        </button>
         <a href="#/forms/${encodeURIComponent(form.id)}/edit" title="${form.status === 'draft' ? 'Edit Draft' : 'Edit Form'}" aria-label="Edit Form"
           class="p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('edit', 'w-4 h-4')} <span class="hidden sm:inline">Edit</span>
@@ -378,85 +407,57 @@ export async function renderFormAnalytics(container, formId) {
         </button>
         <button id="btn-export-csv" type="button" title="Download CSV" aria-label="Download CSV"
           class="p-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1">
-          ${icon('download', 'w-4 h-4')} <span class="hidden md:inline">CSV</span>
+          ${icon('download', 'w-4 h-4')} <span class="hidden lg:inline">CSV</span>
         </button>
         <button id="btn-export-pdf" type="button" title="Generate Audit PDF in Google Drive" aria-label="Audit PDF"
           class="p-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1">
-          ${icon('pdf', 'w-4 h-4')} <span class="hidden md:inline">PDF</span>
+          ${icon('pdf', 'w-4 h-4')} <span class="hidden lg:inline">PDF</span>
         </button>
         ${caregiverStartLink ? `
           <button id="btn-copy-wa-link" type="button" title="Share Zero-Cost WhatsApp Start Link" aria-label="Share WhatsApp Start Link"
             class="p-2 sm:px-3 sm:py-2 rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5">
-            ${icon('link', 'w-4 h-4')} <span class="hidden md:inline">WA Link</span>
+            ${icon('link', 'w-4 h-4')} <span class="hidden lg:inline">WA Link</span>
           </button>
         ` : ''}
       </div>
     </div>
 
-    <!-- Compact 5-Metric Strip -->
-    <div class="grid grid-cols-5 gap-2 mb-4">
+    <!-- Clickable 5-Metric KPI Strip (Toggleable via Customize) -->
+    <div id="dash-kpi-strip" class="grid grid-cols-5 gap-2 mb-4 ${dashLayout.showKpis ? '' : 'hidden'}">
       ${[
-        ['Total', funnel.total, 'text-slate-900 dark:text-white'],
-        ['Pending', pendingCount, 'text-sky-600 dark:text-sky-400'],
-        ['Done', funnel.completed, 'text-emerald-600 dark:text-emerald-400'],
-        ['Decl/Fail', issueCount, 'text-rose-600 dark:text-rose-400'],
-        ['Alerts', funnel.alerts, 'text-amber-600 dark:text-amber-400']
-      ].map(([lbl, val, cls]) => `
-        <div class="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 text-center">
+        ['all', 'Total', funnel.total, 'text-slate-900 dark:text-white'],
+        ['pending', 'Pending', pendingCount, 'text-sky-600 dark:text-sky-400'],
+        ['completed', 'Done', funnel.completed, 'text-emerald-600 dark:text-emerald-400'],
+        ['failed', 'Decl/Fail', issueCount, 'text-rose-600 dark:text-rose-400'],
+        ['alerts', 'Alerts', funnel.alerts, 'text-amber-600 dark:text-amber-400']
+      ].map(([fKey, lbl, val, cls]) => `
+        <button type="button" data-kpi-filter="${fKey}" title="Filter table by ${lbl}"
+          class="p-2.5 sm:p-3 rounded-xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 hover:border-emerald-500/60 text-center transition-colors cursor-pointer">
           <div class="text-base sm:text-xl font-extrabold leading-none ${cls}">${val}</div>
           <div class="mt-1 text-[10px] font-bold uppercase text-slate-400 truncate">${lbl}</div>
-        </div>
+        </button>
       `).join('')}
     </div>
 
-    <!-- Question Breakdown Charts -->
-    ${questionStats.length ? `
-      <div class="mb-4 grid grid-cols-1 md:grid-cols-2 gap-3">
-        ${questionStats.map((qs, i) => {
-          const entries = Object.entries(qs.counts || {});
-          return `
-            <div class="p-3.5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800">
-              <div class="flex items-center justify-between gap-2">
-                <h3 class="text-xs font-extrabold truncate">Q${i + 1}. ${escapeHtml(qs.shortLabel)}</h3>
-                <span class="text-[10px] font-bold text-slate-400 shrink-0">${qs.totalAnswered}</span>
-              </div>
-              <div class="mt-2.5 space-y-2">
-                ${entries.length ? entries.map(([opt, cnt]) => {
-                  const pct = qs.totalAnswered ? Math.round((cnt / qs.totalAnswered) * 100) : 0;
-                  return `
-                    <div>
-                      <div class="flex justify-between text-[11px] font-semibold mb-1">
-                        <span class="truncate">${escapeHtml(opt)}</span>
-                        <span>${cnt} · ${pct}%</span>
-                      </div>
-                      <div class="h-1.5 rounded-full bg-slate-100 dark:bg-neutral-900 overflow-hidden">
-                        <div class="h-full bg-emerald-500 rounded-full" style="width:${pct}%"></div>
-                      </div>
-                    </div>
-                  `;
-                }).join('') : qs.totalAnswered === 0
-                  ? `<p class="text-[11px] text-slate-400">No responses yet.</p>`
-                  : `<p class="text-[11px] text-slate-400">${qs.totalAnswered} text/media response(s).</p>`}
-              </div>
-            </div>
-          `;
-        }).join('')}
-      </div>
-    ` : ''}
+    <!-- Dynamic Customizable Visualizations Studio -->
+    <div id="dash-viz-studio"></div>
 
-    <!-- Student Matrix -->
+    <!-- Sortable Student Matrix -->
     <div class="rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 overflow-hidden">
       <div class="p-3 border-b border-slate-200 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-        <div class="flex flex-wrap items-center gap-1 text-[11px] font-bold" id="status-filter-pills">
-          ${[
-            ['all', 'All'],
-            ['completed', 'Done'],
-            ['pending', 'Pending'],
-            ['failed', 'Failed'],
-            ['alerts', 'Alerts']
-          ].map(([k, lbl]) => `
-            <button type="button" data-filter="${k}" class="px-2.5 py-1 rounded-lg ${k === 'all' ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300'}">${lbl}</button>
-          `).join('')}
+        <div class="flex flex-wrap items-center gap-1.5">
+          <div class="flex flex-wrap items-center gap-1 text-[11px] font-bold" id="status-filter-pills">
+            ${[
+              ['all', 'All'],
+              ['completed', 'Done'],
+              ['pending', 'Pending'],
+              ['failed', 'Failed'],
+              ['alerts', 'Alerts']
+            ].map(([k, lbl]) => `
+              <button type="button" data-filter="${k}" class="px-2.5 py-1 rounded-lg ${k === 'all' ? 'bg-emerald-600 text-white' : 'bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300'}">${lbl}</button>
+            `).join('')}
+          </div>
+          <div id="active-filter-chips" class="flex flex-wrap items-center gap-1.5"></div>
         </div>
         <input id="session-search" type="search" placeholder="Search..." aria-label="Search responses"
           class="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs w-full sm:w-52 focus:outline-none focus:ring-2 focus:ring-emerald-500" />
@@ -464,19 +465,7 @@ export async function renderFormAnalytics(container, formId) {
 
       <div class="overflow-x-auto">
         <table class="w-full text-left text-xs">
-          <thead class="bg-slate-50 dark:bg-neutral-900/80 text-[10px] uppercase text-slate-400">
-            <tr>
-              <th class="px-3.5 py-2.5 font-bold whitespace-nowrap">Student</th>
-              <th class="px-3.5 py-2.5 font-bold whitespace-nowrap">Caregiver</th>
-              <th class="px-3.5 py-2.5 font-bold whitespace-nowrap">Status</th>
-              ${questions.map((q, idx) => `
-                <th class="px-3.5 py-2.5 font-bold whitespace-nowrap max-w-[180px] truncate" title="${escapeHtml(q.prompt || '')}">
-                  Q${idx + 1}. ${escapeHtml(q.shortLabel || q.prompt?.slice(0, 22) || `Q${idx + 1}`)}
-                </th>
-              `).join('')}
-              <th class="px-3.5 py-2.5 font-bold text-right whitespace-nowrap">Actions</th>
-            </tr>
-          </thead>
+          <thead id="sessions-thead" class="bg-slate-50 dark:bg-neutral-900/80 text-[10px] uppercase text-slate-400 select-none"></thead>
           <tbody id="sessions-tbody" class="divide-y divide-slate-100 dark:divide-neutral-800"></tbody>
         </table>
       </div>
@@ -489,6 +478,189 @@ export async function renderFormAnalytics(container, formId) {
     ` : ''}
   `;
 
+  function getSortLabel(colKey) {
+    if (colKey === 'student') return 'Student';
+    if (colKey === 'class') return 'Class';
+    if (colKey === 'caregiver') return 'Caregiver';
+    if (colKey === 'status') return 'Status';
+    if (colKey?.startsWith('q:')) {
+      const qid = colKey.slice(2);
+      const qIdx = questions.findIndex((q) => q.id === qid);
+      const q = qById.get(qid);
+      return q ? `Q${qIdx + 1}. ${q.shortLabel || q.prompt?.slice(0, 18) || ''}` : colKey;
+    }
+    return '';
+  }
+
+  function renderTableHeader() {
+    const thead = document.getElementById('sessions-thead');
+    if (!thead) return;
+    const cols = [
+      { key: 'student', label: 'Student', title: 'Sort by Student name' },
+      { key: 'class', label: 'Class', title: 'Sort by Class' },
+      { key: 'caregiver', label: 'Caregiver', title: 'Sort by Caregiver' },
+      { key: 'status', label: 'Status', title: 'Sort by Status' },
+      ...questions.map((q, idx) => ({
+        key: `q:${q.id}`,
+        label: `Q${idx + 1}. ${q.shortLabel || q.prompt?.slice(0, 22) || `Q${idx + 1}`}`,
+        title: `Sort by ${q.prompt || q.shortLabel || `Q${idx + 1}`}`
+      }))
+    ];
+
+    thead.innerHTML = `
+      <tr>
+        ${cols.map((c) => {
+          const active = sortCol === c.key && sortDir;
+          const ic = active ? (sortDir === 'asc' ? 'sortAsc' : 'sortDesc') : 'sort';
+          return `
+            <th class="px-3.5 py-2 font-bold whitespace-nowrap max-w-[200px]" aria-sort="${active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}">
+              <button type="button" data-sort-col="${escapeHtml(c.key)}" title="${escapeHtml(c.title)}"
+                class="group inline-flex items-center gap-1 max-w-full hover:text-slate-900 dark:hover:text-white transition-colors ${active ? 'text-emerald-600 dark:text-emerald-400' : ''}">
+                <span class="truncate">${escapeHtml(c.label)}</span>
+                <span class="${active ? 'opacity-100 text-emerald-500' : 'opacity-45 group-hover:opacity-100'}">${icon(ic, 'w-3 h-3')}</span>
+              </button>
+            </th>
+          `;
+        }).join('')}
+        <th class="px-3.5 py-2 font-bold text-right whitespace-nowrap">Actions</th>
+      </tr>
+    `;
+
+    thead.querySelectorAll('[data-sort-col]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const key = btn.getAttribute('data-sort-col');
+        if (sortCol !== key) {
+          sortCol = key;
+          sortDir = 'asc';
+        } else if (sortDir === 'asc') {
+          sortDir = 'desc';
+        } else {
+          sortCol = null;
+          sortDir = null;
+        }
+        renderTableHeader();
+        renderActiveChips();
+        renderRows();
+      });
+    });
+  }
+
+  function renderActiveChips() {
+    const chipsEl = document.getElementById('active-filter-chips');
+    if (!chipsEl) return;
+    const chips = [];
+    if (chartFilter) {
+      let dimLabel = chartFilter.metric;
+      if (chartFilter.metric === 'status') dimLabel = 'Status';
+      else if (chartFilter.metric === 'alerts') dimLabel = 'Alerts';
+      else if (chartFilter.metric === 'class') dimLabel = 'Class';
+      else if (chartFilter.metric === 'level') dimLabel = 'Level';
+      else if (chartFilter.metric.startsWith('q:')) dimLabel = getSortLabel(chartFilter.metric);
+      chips.push(`
+        <span class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold">
+          <span>${escapeHtml(dimLabel)}: ${escapeHtml(chartFilter.value)}</span>
+          <button type="button" data-clear-chart-filter aria-label="Clear chart filter" class="hover:text-emerald-950 dark:hover:text-white">${icon('x', 'w-3 h-3')}</button>
+        </span>
+      `);
+    }
+    if (sortCol && sortDir) {
+      chips.push(`
+        <span class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-100 dark:bg-neutral-900 border border-slate-200 dark:border-neutral-700 text-slate-600 dark:text-neutral-300 text-[10px] font-bold">
+          <span>Sort: ${escapeHtml(getSortLabel(sortCol))} (${sortDir === 'asc' ? '↑' : '↓'})</span>
+          <button type="button" data-clear-sort aria-label="Clear sort" class="hover:text-slate-950 dark:hover:text-white">${icon('x', 'w-3 h-3')}</button>
+        </span>
+      `);
+    }
+    chipsEl.innerHTML = chips.join('');
+    chipsEl.querySelector('[data-clear-chart-filter]')?.addEventListener('click', () => {
+      chartFilter = null;
+      refreshVizStudio();
+      renderActiveChips();
+      renderRows();
+    });
+    chipsEl.querySelector('[data-clear-sort]')?.addEventListener('click', () => {
+      sortCol = null;
+      sortDir = null;
+      renderTableHeader();
+      renderActiveChips();
+      renderRows();
+    });
+  }
+
+  function refreshVizStudio() {
+    const kpiStrip = document.getElementById('dash-kpi-strip');
+    if (kpiStrip) kpiStrip.classList.toggle('hidden', !dashLayout.showKpis);
+
+    const custBtn = document.getElementById('btn-customize-dash');
+    if (custBtn) {
+      custBtn.className = customizeMode
+        ? 'p-2 sm:px-3 sm:py-2 rounded-xl border border-emerald-500 bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors'
+        : 'p-2 sm:px-3 sm:py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors';
+    }
+
+    renderVisualizationStudio(document.getElementById('dash-viz-studio'), {
+      formId,
+      sessions,
+      questions,
+      layout: dashLayout,
+      customizeMode,
+      activeFilter: chartFilter,
+      onLayoutChange: (nextLayout) => {
+        dashLayout = nextLayout;
+        refreshVizStudio();
+      },
+      onFilterToggle: (metric, value) => {
+        if (chartFilter && chartFilter.metric === metric && chartFilter.value === value) {
+          chartFilter = null;
+        } else {
+          chartFilter = { metric, value };
+        }
+        refreshVizStudio();
+        renderActiveChips();
+        renderRows();
+      }
+    });
+  }
+
+  function compareSessions(a, b) {
+    if (!sortCol || !sortDir) return 0;
+    const mult = sortDir === 'asc' ? 1 : -1;
+
+    if (sortCol === 'student') {
+      return mult * String(a.student_name || '').localeCompare(String(b.student_name || ''), undefined, { numeric: true, sensitivity: 'base' });
+    }
+    if (sortCol === 'class') {
+      return mult * String(a.class_name || '').localeCompare(String(b.class_name || ''), undefined, { numeric: true, sensitivity: 'base' });
+    }
+    if (sortCol === 'caregiver') {
+      return mult * String(a.caregiver_name || '').localeCompare(String(b.caregiver_name || ''), undefined, { numeric: true, sensitivity: 'base' });
+    }
+    if (sortCol === 'status') {
+      const ra = STATUS_RANK[a.status] || 99;
+      const rb = STATUS_RANK[b.status] || 99;
+      return mult * (ra - rb);
+    }
+    if (sortCol.startsWith('q:')) {
+      const qid = sortCol.slice(2);
+      const q = qById.get(qid);
+      const va = getAnswerText(a, qid);
+      const vb = getAnswerText(b, qid);
+      const emptyA = !va || va.toUpperCase() === 'NA';
+      const emptyB = !vb || vb.toUpperCase() === 'NA';
+      // Always keep unanswered & NA rows at the bottom regardless of asc/desc
+      if (emptyA && emptyB) return 0;
+      if (emptyA) return 1;
+      if (emptyB) return -1;
+      if (q?.type === 'number') {
+        const na = Number(va);
+        const nb = Number(vb);
+        if (!Number.isNaN(na) && !Number.isNaN(nb)) return mult * (na - nb);
+      }
+      return mult * va.localeCompare(vb, undefined, { numeric: true, sensitivity: 'base' });
+    }
+    return 0;
+  }
+
   function renderRows() {
     const tbody = document.getElementById('sessions-tbody');
     const filtered = sessions.filter((s) => {
@@ -496,6 +668,19 @@ export async function renderFormAnalytics(container, formId) {
       else if (statusFilter === 'pending' && !['queued', 'sent', 'delivered', 'read', 'in_progress', 'awaiting_confirmation'].includes(s.status)) return false;
       else if (statusFilter === 'completed' && s.status !== 'completed') return false;
       else if (statusFilter === 'failed' && !['failed', 'declined'].includes(s.status)) return false;
+
+      if (chartFilter) {
+        const { metric, value } = chartFilter;
+        if (metric === 'status' && normalizeStatusGroup(s.status) !== value) return false;
+        if (metric === 'alerts' && (s.has_alert_flag ? 'Flagged' : 'Clear') !== value) return false;
+        if (metric === 'class' && (s.class_name || 'Unassigned') !== value) return false;
+        if (metric === 'level' && deriveStudentLevel({ grade: s.grade, class_name: s.class_name }) !== value) return false;
+        if (metric.startsWith('q:')) {
+          const ans = getAnswerText(s, metric.slice(2)) || 'Unanswered';
+          if (ans !== value) return false;
+        }
+      }
+
       if (searchQuery) {
         const ansText = Object.values(s.answers || {})
           .map((a) => (a && typeof a === 'object' ? (a.label || a.value || '') : String(a || '')))
@@ -505,6 +690,10 @@ export async function renderFormAnalytics(container, formId) {
       }
       return true;
     });
+
+    if (sortCol && sortDir) {
+      filtered.sort(compareSessions);
+    }
 
     if (!filtered.length) {
       tbody.innerHTML = `<tr><td colspan="${totalCols}" class="px-4 py-8 text-center text-slate-400">No matching responses.</td></tr>`;
@@ -557,7 +746,9 @@ export async function renderFormAnalytics(container, formId) {
         <tr class="hover:bg-slate-50/70 dark:hover:bg-neutral-900/60">
           <td class="px-3.5 py-2.5 whitespace-nowrap">
             <div class="font-bold">${escapeHtml(s.student_name)}</div>
-            <div class="text-[10px] text-slate-400">${escapeHtml(s.class_name)}</div>
+          </td>
+          <td class="px-3.5 py-2.5 whitespace-nowrap">
+            <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300 text-[11px] font-bold">${escapeHtml(s.class_name)}</span>
           </td>
           <td class="px-3.5 py-2.5 whitespace-nowrap">
             <div class="font-semibold truncate max-w-[120px] sm:max-w-none">${escapeHtml(s.caregiver_name)}</div>
@@ -659,18 +850,34 @@ export async function renderFormAnalytics(container, formId) {
     });
   }
 
+  renderTableHeader();
+  renderActiveChips();
+  refreshVizStudio();
   renderRows();
 
-  document.getElementById('status-filter-pills')?.addEventListener('click', (e) => {
-    const btn = e.target.closest('[data-filter]');
-    if (!btn) return;
-    statusFilter = btn.getAttribute('data-filter');
+  document.getElementById('btn-customize-dash')?.addEventListener('click', () => {
+    customizeMode = !customizeMode;
+    refreshVizStudio();
+  });
+
+  function applyStatusFilter(nextFilter) {
+    statusFilter = nextFilter;
     document.querySelectorAll('#status-filter-pills button').forEach((b) => {
-      b.className = b === btn
+      b.className = b.getAttribute('data-filter') === statusFilter
         ? 'px-2.5 py-1 rounded-lg bg-emerald-600 text-white'
         : 'px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-neutral-900 text-slate-600 dark:text-neutral-300';
     });
     renderRows();
+  }
+
+  document.querySelectorAll('[data-kpi-filter]').forEach((kpiBtn) => {
+    kpiBtn.addEventListener('click', () => applyStatusFilter(kpiBtn.getAttribute('data-kpi-filter')));
+  });
+
+  document.getElementById('status-filter-pills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-filter]');
+    if (!btn) return;
+    applyStatusFilter(btn.getAttribute('data-filter'));
   });
 
   document.getElementById('session-search')?.addEventListener('input', (e) => {

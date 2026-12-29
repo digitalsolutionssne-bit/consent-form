@@ -2558,7 +2558,7 @@ function parseTargetConfig(raw) {
     }
 
     const { results: sessions } = await env.DB.prepare(
-      `SELECT s.*, st.full_name AS student_name, st.class_name, cg.full_name AS caregiver_name
+      `SELECT s.*, st.full_name AS student_name, st.class_name, st.grade, cg.full_name AS caregiver_name
        FROM sessions s
        JOIN students st ON st.id = s.student_id
        JOIN caregivers cg ON cg.id = s.caregiver_id
