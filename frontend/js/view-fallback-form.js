@@ -20,18 +20,73 @@ export async function renderFallbackFormView(container, token) {
   }
 
   const { session, form } = res;
-  if (session.status === 'completed' || session.status === 'declined' || session.status === 'superseded') {
+  const isEditingExisting = session.status === 'completed' || session.status === 'declined';
+  const canEditExisting = isEditingExisting && form.status === 'active';
+
+  function renderRecordedScreen() {
+    const allQs = form.questions || [];
+    const ansListHtml = allQs.map((q, i) => {
+      const a = session.answers?.[q.id];
+      const isSkipped = a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
+      const val = isSkipped ? 'NA · Skipped' : (typeof a === 'object' ? (a.label || a.value || '') : String(a));
+      return `
+        <div class="flex items-center justify-between gap-2 py-1.5 border-b border-slate-100 dark:border-neutral-800 last:border-0 text-left text-xs">
+          <span class="${isSkipped ? 'text-slate-400 italic' : 'text-slate-500 dark:text-neutral-400 font-semibold'}">${i + 1}. ${escapeHtml(q.shortLabel || q.prompt)}</span>
+          <span class="${isSkipped ? 'text-slate-400 italic text-[11px]' : 'font-bold text-slate-900 dark:text-white'} text-right">${escapeHtml(val)}</span>
+        </div>
+      `;
+    }).join('');
+
+    container.innerHTML = `
+      <div class="max-w-md mx-auto py-10">
+        <div class="p-6 rounded-2xl bg-white dark:bg-neutral-950 border border-emerald-200 dark:border-emerald-900/70 text-center space-y-3 shadow-sm">
+          <div class="w-12 h-12 mx-auto rounded-full bg-emerald-100 dark:bg-emerald-900 text-emerald-600 dark:text-emerald-300 flex items-center justify-center">${icon('check', 'w-7 h-7')}</div>
+          <div>
+            <h1 class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Consent Recorded</h1>
+            <p class="mt-0.5 text-xs text-slate-600 dark:text-neutral-300"><strong>${escapeHtml(form.title)}</strong> · ${escapeHtml(session.student_name)} (${escapeHtml(session.class_name)})</p>
+            <span class="mt-1.5 inline-block text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-200/70 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200">${escapeHtml(session.status)}</span>
+          </div>
+          ${allQs.length ? `<div class="p-3 rounded-xl bg-slate-50 dark:bg-black border border-slate-200/80 dark:border-neutral-800">${ansListHtml}</div>` : ''}
+          ${canEditExisting ? `
+            <button id="fb-reedit-btn" type="button" class="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors">
+              ${icon('edit', 'w-4 h-4')} Edit Response
+            </button>
+          ` : form.status === 'closed' ? `
+            <div class="p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 text-[11px] text-rose-700 dark:text-rose-300 font-semibold inline-flex items-center justify-center gap-1.5 w-full">
+              ${icon('lock', 'w-3.5 h-3.5')} This form is closed and no longer accepts edits.
+            </div>
+          ` : ''}
+        </div>
+      </div>
+    `;
+    container.querySelector('#fb-reedit-btn')?.addEventListener('click', () => {
+      stepIdx = 0;
+      renderStep();
+    });
+  }
+
+  const answers = {};
+  for (const [qid, val] of Object.entries(session.answers || {})) {
+    if (val && typeof val === 'object' && val.skipped) continue;
+    answers[qid] = val;
+  }
+  let stepIdx = 0;
+
+  if (session.status === 'superseded') {
     container.innerHTML = `
       <div class="max-w-md mx-auto py-12">
         <div class="p-6 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-center space-y-2">
           <div class="w-12 h-12 mx-auto rounded-full bg-emerald-100 dark:bg-emerald-900 text-emerald-600 dark:text-emerald-300 flex items-center justify-center">${icon('check', 'w-7 h-7')}</div>
-          <h1 class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Consent Recorded</h1>
-          <p class="text-xs text-slate-600 dark:text-neutral-300"><strong>${escapeHtml(form.title)}</strong> · ${escapeHtml(session.student_name)} (${escapeHtml(session.class_name)})</p>
-          <span class="inline-block text-[10px] font-mono uppercase px-2 py-0.5 rounded-full bg-emerald-200/70 dark:bg-emerald-900 text-emerald-800 dark:text-emerald-200">${escapeHtml(session.status)}</span>
-          ${form.status === 'closed' ? `<p class="pt-1 text-[11px] text-slate-400">This form is now closed and no longer accepts edits.</p>` : ''}
+          <h1 class="text-base font-extrabold text-emerald-800 dark:text-emerald-300">Already Completed</h1>
+          <p class="text-xs text-slate-600 dark:text-neutral-300">Consent for <strong>${escapeHtml(form.title)}</strong> (${escapeHtml(session.student_name)}) has already been submitted by another registered caregiver.</p>
         </div>
       </div>
     `;
+    return;
+  }
+
+  if (isEditingExisting) {
+    renderRecordedScreen();
     return;
   }
 
@@ -48,9 +103,6 @@ export async function renderFallbackFormView(container, token) {
     `;
     return;
   }
-
-  const answers = { ...(session.answers || {}) };
-  let stepIdx = 0;
 
   function getApplicable() {
     return (form.questions || []).filter((q) => {
@@ -139,8 +191,8 @@ export async function renderFallbackFormView(container, token) {
           const isSkipped = !applicableIds.has(q.id) || a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
           payloadAnswers[q.id] = isSkipped ? { label: 'NA', value: 'NA', skipped: true } : a;
         }
-        const r = await apiRequest(`/api/public/respond/${encodeURIComponent(token)}`, { method: 'POST', body: { answers: payloadAnswers } });
-        if (r.ok) { showToast('Recorded!', 'success'); renderFallbackFormView(container, token); }
+        const r = await apiRequest(`/api/public/respond/${encodeURIComponent(token)}`, { method: 'POST', body: { answers: payloadAnswers, allow_edit: isEditingExisting } });
+        if (r.ok) { showToast(isEditingExisting ? 'Response updated!' : 'Recorded!', 'success'); renderFallbackFormView(container, token); }
         else { btn.disabled = false; btn.textContent = 'Submit'; showToast(r.error || 'Failed', 'error'); }
       });
       return;

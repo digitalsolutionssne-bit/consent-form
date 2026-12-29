@@ -888,6 +888,39 @@ function formClosedMessage(title, senderLabel) {
   return `🔒 *${title}* is currently closed and is no longer accepting new responses or edits. Please contact ${senderLabel || 'the school office'} if you need assistance.`;
 }
 
+async function sendSubmittedWithEditOption(env, caregiverPhone, session) {
+  const questions = safeJsonParse(session.questions_json, []);
+  const answers = safeJsonParse(session.answers_json, {});
+  const summaryLines = questions.map((q, i) => {
+    const a = answers[q.id];
+    const isSkipped = a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
+    const lbl = q.shortLabel || q.prompt.slice(0, 32);
+    if (isSkipped) return `➖ _${i + 1}. ${lbl}: NA (skipped)_`;
+    const valStr = typeof a === 'object' ? (a.label || a.value || a.fileName || '') : String(a);
+    return `✅ ${i + 1}. *${lbl}:* ${valStr}`;
+  });
+  const dateStr = session.confirmed_at ? ` on ${isoFromSec(session.confirmed_at).slice(0, 16).replace('T', ' ')} UTC` : '';
+  const body =
+    `✅ *Response Submitted*\n` +
+    `*${session.title}* (${session.student_name})${dateStr}\n\n` +
+    summaryLines.join('\n') +
+    `\n\nThis form is still open. Tap *Edit Response* below if you want to update your answers.`;
+
+  await sendWhatsAppMessage(env, {
+    to: caregiverPhone.replace(/^\+/, ''),
+    type: 'interactive',
+    interactive: {
+      type: 'button',
+      body: { text: body.slice(0, 1020) },
+      action: {
+        buttons: [
+          { type: 'reply', reply: { id: `cmd:reedit:${session.id}`, title: 'Edit Response' } }
+        ]
+      }
+    }
+  });
+}
+
 async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst = false) {
   const session = await env.DB.prepare(
     `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.status AS form_status, f.questions_json,
@@ -910,11 +943,7 @@ async function startOrResumeSession(env, sessionId, caregiverPhone, sendDocFirst
   }
 
   if (session.status === 'completed' || session.status === 'declined') {
-    await sendWhatsAppMessage(env, {
-      to: caregiverPhone.replace(/^\+/, ''),
-      type: 'text',
-      text: { body: `✅ Your response for *${session.title}* (${session.student_name}) was already submitted on ${isoFromSec(session.confirmed_at).slice(0, 16).replace('T', ' ')} UTC.` }
-    });
+    await sendSubmittedWithEditOption(env, caregiverPhone, session);
     return;
   }
 
@@ -1220,7 +1249,7 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       ).bind(form.id, stu.id, cg.id).first();
       if (ownExisting) {
         if (ownExisting.status === 'completed' || ownExisting.status === 'declined') {
-          alreadyCompletedBySelf.push(stu.full_name);
+          alreadyCompletedBySelf.push({ id: ownExisting.id, student_name: stu.full_name });
         } else if (ownExisting.status === 'superseded' && !skippedBySiblingNames.includes(stu.full_name)) {
           skippedBySiblingNames.push(stu.full_name);
         }
@@ -1272,12 +1301,38 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       return;
     }
     if (alreadyCompletedBySelf.length > 0) {
-      await sendWhatsAppMessage(env, {
-        to: caregiverPhone.replace(/^\+/, ''),
-        type: 'text',
-        text: { body: `✅ Your response for *${form.title}* (${alreadyCompletedBySelf.join(', ')}) has already been submitted.` }
-      });
-      return;
+      if (alreadyCompletedBySelf.length === 1) {
+        const fullSess = await env.DB.prepare(
+          `SELECT s.*, st.full_name AS student_name, f.title, f.sender_label, f.questions_json
+           FROM sessions s JOIN students st ON st.id = s.student_id JOIN forms f ON f.id = s.form_id
+           WHERE s.id = ?`
+        ).bind(alreadyCompletedBySelf[0].id).first();
+        if (fullSess) {
+          await sendSubmittedWithEditOption(env, caregiverPhone, fullSess);
+          return;
+        }
+      } else {
+        await sendWhatsAppMessage(env, {
+          to: caregiverPhone.replace(/^\+/, ''),
+          type: 'interactive',
+          interactive: {
+            type: 'list',
+            body: { text: `✅ You have already submitted *${form.title}* for ${alreadyCompletedBySelf.length} student(s). Since this form is still open, select a student below if you want to edit a response.` },
+            action: {
+              button: 'Edit a Response',
+              sections: [{
+                title: 'Submitted Responses',
+                rows: alreadyCompletedBySelf.slice(0, 10).map((item) => ({
+                  id: `cmd:reedit:${item.id}`,
+                  title: String(item.student_name).slice(0, 24),
+                  description: 'Tap to edit submitted answers'
+                }))
+              }]
+            }
+          }
+        });
+        return;
+      }
     }
 
     await recordAuditEvent(env, {
@@ -1303,14 +1358,16 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     return;
   }
 
-  if (buttonPayload.startsWith('cmd:edit:')) {
-    const sid = buttonPayload.slice('cmd:edit:'.length);
+  if (buttonPayload.startsWith('cmd:edit:') || buttonPayload.startsWith('cmd:reedit:')) {
+    const isReedit = buttonPayload.startsWith('cmd:reedit:');
+    const sid = buttonPayload.slice(isReedit ? 'cmd:reedit:'.length : 'cmd:edit:'.length);
     const sRow = await env.DB.prepare(
-      `SELECT s.id, s.form_id, s.student_id, s.status, f.status AS form_status, f.title, f.sender_label
+      `SELECT s.id, s.form_id, s.student_id, s.status, s.answers_json, f.status AS form_status, f.title, f.sender_label
        FROM sessions s JOIN forms f ON f.id = s.form_id
        WHERE s.id = ? AND s.caregiver_phone = ?`
     ).bind(sid, caregiverPhone).first();
-    if (sRow && sRow.form_status !== 'active') {
+    if (!sRow) return;
+    if (sRow.form_status !== 'active') {
       await sendWhatsAppMessage(env, {
         to: caregiverPhone.replace(/^\+/, ''),
         type: 'text',
@@ -1318,14 +1375,31 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       });
       return;
     }
-    if (sRow && !['completed', 'declined', 'superseded'].includes(sRow.status)) {
-      const sibDone = await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id);
-      if (!sibDone) {
-        await env.DB.prepare(
-          `UPDATE sessions SET current_q_idx = 0, answers_json = '{}', status = 'in_progress', updated_at = ?
-           WHERE id = ? AND caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded')`
-        ).bind(ts, sid, caregiverPhone).run();
+    if (sRow.status === 'superseded') {
+      await startOrResumeSession(env, sid, caregiverPhone, false);
+      return;
+    }
+    const sibDone = await findCompletedSiblingSession(env, sRow.form_id, sRow.student_id, sRow.id);
+    if (!sibDone) {
+      const wasSubmitted = sRow.status === 'completed' || sRow.status === 'declined';
+      if (wasSubmitted) {
+        await recordAuditEvent(env, {
+          wamid,
+          caregiver_phone: caregiverPhone,
+          student_id: sRow.student_id,
+          form_id: sRow.form_id,
+          session_id: sRow.id,
+          action: 'RESPONSE_EDIT_STARTED',
+          value_text: `Previous answers: ${sRow.answers_json || '{}'}`
+        });
       }
+      await env.DB.prepare(
+        `UPDATE sessions
+         SET current_q_idx = 0, answers_json = '{}', status = 'in_progress',
+             consent_outcome = '', has_alert_flag = 0, alert_summary = '', updated_at = ?
+         WHERE id = ? AND caregiver_phone = ? AND status != 'superseded'`
+      ).bind(ts, sid, caregiverPhone).run();
+      await syncSessionToOutbox(env, sid);
     }
     await startOrResumeSession(env, sid, caregiverPhone, false);
     return;
@@ -3074,7 +3148,12 @@ async function handlePublicFallbackForm(request, env, method, token) {
     if (session.form_status !== 'active') {
       return jsonResp({ ok: false, error: 'This consent form is closed and is no longer accepting new responses or edits.' }, 403, request, env);
     }
-    if (session.status === 'completed' || session.status === 'declined' || session.status === 'superseded') {
+    if (session.status === 'superseded') {
+      return jsonResp({ ok: false, error: 'Consent for this student has already been completed by another registered caregiver.' }, 409, request, env);
+    }
+    const body = await request.json().catch(() => ({}));
+    const wasSubmitted = session.status === 'completed' || session.status === 'declined';
+    if (wasSubmitted && !body.allow_edit) {
       return jsonResp({ ok: false, error: 'This consent form has already been submitted.' }, 409, request, env);
     }
     const sibDone = await findCompletedSiblingSession(env, session.form_id, session.student_id, session.id);
@@ -3083,15 +3162,26 @@ async function handlePublicFallbackForm(request, env, method, token) {
       await syncSessionToOutbox(env, session.id);
       return jsonResp({ ok: false, error: 'Consent for this student has already been completed by another registered caregiver.' }, 409, request, env);
     }
-    const body = await request.json().catch(() => ({}));
     const answers = body.answers && typeof body.answers === 'object' ? body.answers : {};
-    await env.DB.prepare(`UPDATE sessions SET answers_json = ?, status = 'awaiting_confirmation', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`)
-      .bind(JSON.stringify(answers), nowSec(), session.id).run();
+    const ts = nowSec();
+    if (wasSubmitted) {
+      await recordAuditEvent(env, {
+        wamid: `web:${token}`,
+        caregiver_phone: session.caregiver_phone,
+        student_id: session.student_id,
+        form_id: session.form_id,
+        session_id: session.id,
+        action: 'RESPONSE_EDIT_STARTED',
+        value_text: `Web edit — previous answers: ${session.answers_json || '{}'}`
+      });
+    }
+    await env.DB.prepare(`UPDATE sessions SET answers_json = ?, status = 'awaiting_confirmation', updated_at = ? WHERE id = ? AND status != 'superseded'`)
+      .bind(JSON.stringify(answers), ts, session.id).run();
     const fin = await finalizeSession(env, session.id, '', `web:${token}`);
     if (!fin?.ok) {
-      return jsonResp({ ok: false, error: fin?.reason === 'superseded' ? 'Consent for this student has already been completed by another registered caregiver.' : 'This consent form has already been submitted.' }, 409, request, env);
+      return jsonResp({ ok: false, error: fin?.reason === 'form_closed' ? 'This consent form is closed and is no longer accepting new responses or edits.' : (fin?.reason === 'superseded' ? 'Consent for this student has already been completed by another registered caregiver.' : 'This consent form has already been submitted.') }, fin?.reason === 'form_closed' ? 403 : 409, request, env);
     }
-    return jsonResp({ ok: true, status: fin.status || 'completed' }, 200, request, env);
+    return jsonResp({ ok: true, status: fin.status || 'completed', updated: wasSubmitted }, 200, request, env);
   }
 
   return jsonResp({ ok: false, error: 'Method not allowed' }, 405, request, env);
