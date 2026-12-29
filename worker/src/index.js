@@ -775,6 +775,107 @@ async function sendReferenceDocIfPresent(env, toPhone, form) {
   return { skipped: true };
 }
 
+function deriveStudentLevel(student) {
+  const g = String(student?.grade || '').trim();
+  if (g) return g;
+  const cls = String(student?.class_name || '').trim();
+  const pref = cls.match(/^(P\d+|S\d+|Sec\s*\d+|K\d+|JC\d+)/i);
+  if (pref) return pref[1].replace(/\s+/g, ' ').toUpperCase().replace(/^SEC/, 'Sec');
+  const num = cls.match(/^(\d+)/);
+  if (num) return `Level ${num[1]}`;
+  return 'Unassigned';
+}
+
+function parseTargetConfig(raw) {
+  const empty = {
+    include: { allStudents: false, levels: [], classes: [], groups: [], students: [] },
+    exclude: { levels: [], classes: [], groups: [], students: [] }
+  };
+  if (!raw) return empty;
+  const obj = typeof raw === 'string' ? safeJsonParse(raw, null) : raw;
+  if (!obj || typeof obj !== 'object') return empty;
+  const inc = obj.include || {};
+  const exc = obj.exclude || {};
+  return {
+    include: {
+      allStudents: Boolean(inc.allStudents || obj.all_students),
+      levels: Array.isArray(inc.levels) ? [...new Set(inc.levels.map(String))] : (Array.isArray(obj.levels) ? [...new Set(obj.levels.map(String))] : []),
+      classes: Array.isArray(inc.classes) ? [...new Set(inc.classes.map(String))] : (Array.isArray(obj.class_names) ? [...new Set(obj.class_names.map(String))] : []),
+      groups: Array.isArray(inc.groups) ? [...new Set(inc.groups.map(String))] : (Array.isArray(obj.group_ids) ? [...new Set(obj.group_ids.map(String))] : []),
+      students: Array.isArray(inc.students) ? [...new Set(inc.students.map(String))] : (Array.isArray(obj.student_ids) ? [...new Set(obj.student_ids.map(String))] : [])
+    },
+    exclude: {
+      levels: Array.isArray(exc.levels) ? [...new Set(exc.levels.map(String))] : (Array.isArray(obj.exclude_levels) ? [...new Set(obj.exclude_levels.map(String))] : []),
+      classes: Array.isArray(exc.classes) ? [...new Set(exc.classes.map(String))] : (Array.isArray(obj.exclude_class_names) ? [...new Set(obj.exclude_class_names.map(String))] : []),
+      groups: Array.isArray(exc.groups) ? [...new Set(exc.groups.map(String))] : (Array.isArray(obj.exclude_group_ids) ? [...new Set(obj.exclude_group_ids.map(String))] : []),
+      students: Array.isArray(exc.students) ? [...new Set(exc.students.map(String))] : (Array.isArray(obj.exclude_student_ids) ? [...new Set(obj.exclude_student_ids.map(String))] : [])
+    }
+  };
+}
+
+function hasConfiguredTargets(cfg) {
+  return Boolean(
+    cfg.include.allStudents ||
+    cfg.include.levels.length > 0 ||
+    cfg.include.classes.length > 0 ||
+    cfg.include.groups.length > 0 ||
+    cfg.include.students.length > 0
+  );
+}
+
+async function resolveTargetStudentIds(env, rawConfig) {
+  const cfg = parseTargetConfig(rawConfig);
+  const { results: activeStudents } = await env.DB.prepare(
+    `SELECT id, full_name, class_name, grade FROM students WHERE status = 'active'`
+  ).all();
+  const { results: allGroupMembers } = await env.DB.prepare(`SELECT group_id, student_id FROM group_members`).all();
+
+  const groupMemberMap = {};
+  for (const gm of allGroupMembers || []) {
+    if (!groupMemberMap[gm.group_id]) groupMemberMap[gm.group_id] = new Set();
+    groupMemberMap[gm.group_id].add(gm.student_id);
+  }
+
+  const activeById = new Map((activeStudents || []).map((s) => [s.id, { ...s, level: deriveStudentLevel(s) }]));
+  const incLevels = new Set(cfg.include.levels);
+  const incClasses = new Set(cfg.include.classes);
+  const excLevels = new Set(cfg.exclude.levels);
+  const excClasses = new Set(cfg.exclude.classes);
+
+  const includedSet = new Set();
+  for (const s of activeById.values()) {
+    if (cfg.include.allStudents || incLevels.has(s.level) || incClasses.has(s.class_name)) {
+      includedSet.add(s.id);
+    }
+  }
+  for (const gid of cfg.include.groups) {
+    for (const sid of groupMemberMap[gid] || []) {
+      if (activeById.has(sid)) includedSet.add(sid);
+    }
+  }
+  for (const sid of cfg.include.students) {
+    if (activeById.has(sid)) includedSet.add(sid);
+  }
+
+  const excludedSet = new Set();
+  for (const s of activeById.values()) {
+    if (excLevels.has(s.level) || excClasses.has(s.class_name)) {
+      excludedSet.add(s.id);
+    }
+  }
+  for (const gid of cfg.exclude.groups) {
+    for (const sid of groupMemberMap[gid] || []) {
+      excludedSet.add(sid);
+    }
+  }
+  for (const sid of cfg.exclude.students) {
+    excludedSet.add(sid);
+  }
+
+  const eligibleIds = new Set([...includedSet].filter((sid) => !excludedSet.has(sid)));
+  return { cfg, activeById, includedSet, excludedSet, eligibleIds };
+}
+
 async function findCompletedSiblingSession(env, formId, studentId, excludeSessionId = '') {
   return env.DB.prepare(
     `SELECT id, status, confirmed_at FROM sessions
@@ -1011,107 +1112,158 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     return;
   }
 
-  // 2. Caregiver-initiated START <SHORT_CODE> (zero-cost hybrid entry point)
+  // 2. Caregiver-initiated START <SHORT_CODE> (zero-cost hybrid entry point with strict eligibility gate)
   if (upperText.startsWith('START ')) {
     const code = upperText.slice(6).trim().split(/\s+/)[0];
-    const form = await env.DB.prepare(`SELECT id, title FROM forms WHERE UPPER(short_code) = ? AND status = 'active'`).bind(code).first();
-    if (form) {
-      await env.DB.prepare(`UPDATE caregivers SET opt_in_status = 'opted_in', updated_at = ? WHERE phone_e164 = ?`)
-        .bind(ts, caregiverPhone).run();
-      const { results: openSessions } = await env.DB.prepare(
-        `SELECT s.id, s.student_id, st.full_name AS student_name
-         FROM sessions s
-         JOIN students st ON st.id = s.student_id
-         WHERE s.form_id = ? AND s.caregiver_phone = ? AND s.status NOT IN ('completed', 'declined', 'superseded')
-         ORDER BY s.queue_rank ASC`
-      ).bind(form.id, caregiverPhone).all();
+    const form = await env.DB.prepare(`SELECT id, title, target_summary FROM forms WHERE UPPER(short_code) = ? AND status = 'active'`).bind(code).first();
+    if (!form) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: `ℹ️ That consent form link (\`${code}\`) is invalid or no longer active. Please contact the school office or form teacher if you need help.` }
+      });
+      return;
+    }
 
-      const skippedBySiblingNames = [];
-      for (const os of openSessions || []) {
-        const sibDone = await findCompletedSiblingSession(env, form.id, os.student_id, os.id);
-        if (sibDone) {
-          await env.DB.prepare(
-            `UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
-          ).bind(ts, os.id).run();
-          await syncSessionToOutbox(env, os.id);
-          skippedBySiblingNames.push(os.student_name);
-          continue;
+    const cg = await env.DB.prepare('SELECT id FROM caregivers WHERE phone_e164 = ?').bind(caregiverPhone).first();
+    if (!cg) {
+      await recordAuditEvent(env, {
+        wamid,
+        caregiver_phone: caregiverPhone,
+        form_id: form.id,
+        action: 'UNAUTHORIZED_START_ATTEMPT',
+        value_text: `Unregistered phone attempted START ${code}`
+      });
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: `ℹ️ Your WhatsApp number is not registered for *${form.title}*. Please contact the school office or form teacher if you believe this is an error.` }
+      });
+      return;
+    }
+
+    await env.DB.prepare(`UPDATE caregivers SET opt_in_status = 'opted_in', updated_at = ? WHERE id = ?`)
+      .bind(ts, cg.id).run();
+
+    // Check existing open sessions explicitly dispatched to this caregiver
+    const { results: openSessions } = await env.DB.prepare(
+      `SELECT s.id, s.student_id, st.full_name AS student_name
+       FROM sessions s
+       JOIN students st ON st.id = s.student_id
+       WHERE s.form_id = ? AND s.caregiver_phone = ? AND s.status NOT IN ('completed', 'declined', 'superseded')
+       ORDER BY s.queue_rank ASC`
+    ).bind(form.id, caregiverPhone).all();
+
+    const skippedBySiblingNames = [];
+    for (const os of openSessions || []) {
+      const sibDone = await findCompletedSiblingSession(env, form.id, os.student_id, os.id);
+      if (sibDone) {
+        await env.DB.prepare(
+          `UPDATE sessions SET status = 'superseded', updated_at = ? WHERE id = ? AND status NOT IN ('completed', 'declined', 'superseded')`
+        ).bind(ts, os.id).run();
+        await syncSessionToOutbox(env, os.id);
+        skippedBySiblingNames.push(os.student_name);
+        continue;
+      }
+      await startOrResumeSession(env, os.id, caregiverPhone, true);
+      return;
+    }
+
+    // Strict eligibility check for on-the-fly session creation (e.g., late-added second caregiver of an eligible student)
+    const { results: linkedStudents } = await env.DB.prepare(
+      `SELECT s.id, s.full_name FROM students s JOIN student_caregivers sc ON sc.student_id = s.id WHERE sc.caregiver_id = ? AND s.status = 'active'`
+    ).bind(cg.id).all();
+
+    const parsedCfg = parseTargetConfig(form.target_summary);
+    const usesTargetConfig = hasConfiguredTargets(parsedCfg);
+    let eligibleSet = new Set();
+    if (usesTargetConfig) {
+      const resolved = await resolveTargetStudentIds(env, parsedCfg);
+      eligibleSet = resolved.eligibleIds;
+    }
+
+    let createdAny = false;
+    const alreadyCompletedBySelf = [];
+    for (let idx = 0; idx < (linkedStudents || []).length; idx++) {
+      const stu = linkedStudents[idx];
+      const ownExisting = await env.DB.prepare(
+        `SELECT id, status FROM sessions WHERE form_id = ? AND student_id = ? AND caregiver_id = ?`
+      ).bind(form.id, stu.id, cg.id).first();
+      if (ownExisting) {
+        if (ownExisting.status === 'completed' || ownExisting.status === 'declined') {
+          alreadyCompletedBySelf.push(stu.full_name);
+        } else if (ownExisting.status === 'superseded' && !skippedBySiblingNames.includes(stu.full_name)) {
+          skippedBySiblingNames.push(stu.full_name);
         }
-        await startOrResumeSession(env, os.id, caregiverPhone, true);
-        return;
+        continue;
       }
 
-      // If caregiver exists in directory linked to students, create sessions on the fly ONLY for students not yet completed
-      const cg = await env.DB.prepare('SELECT id FROM caregivers WHERE phone_e164 = ?').bind(caregiverPhone).first();
-      if (cg) {
-        const { results: linkedStudents } = await env.DB.prepare(
-          `SELECT s.id, s.full_name FROM students s JOIN student_caregivers sc ON sc.student_id = s.id WHERE sc.caregiver_id = ? AND s.status = 'active'`
-        ).bind(cg.id).all();
-        if (linkedStudents && linkedStudents.length > 0) {
-          let createdAny = false;
-          const alreadyCompletedBySelf = [];
-          for (let idx = 0; idx < linkedStudents.length; idx++) {
-            const stu = linkedStudents[idx];
-            const ownExisting = await env.DB.prepare(
-              `SELECT id, status FROM sessions WHERE form_id = ? AND student_id = ? AND caregiver_id = ?`
-            ).bind(form.id, stu.id, cg.id).first();
-            if (ownExisting) {
-              if (ownExisting.status === 'completed' || ownExisting.status === 'declined') {
-                alreadyCompletedBySelf.push(stu.full_name);
-              } else if (ownExisting.status === 'superseded' && !skippedBySiblingNames.includes(stu.full_name)) {
-                skippedBySiblingNames.push(stu.full_name);
-              }
-              continue;
-            }
-            const sibDone = await findCompletedSiblingSession(env, form.id, stu.id, '');
-            if (sibDone) {
-              if (!skippedBySiblingNames.includes(stu.full_name)) skippedBySiblingNames.push(stu.full_name);
-              continue;
-            }
-            const sid = genId('ses');
-            await env.DB.prepare(
-              `INSERT OR IGNORE INTO sessions (id, form_id, student_id, caregiver_id, caregiver_phone, fallback_token, status, queue_rank, current_q_idx, answers_json, window_expires_at, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, '{}', ?, ?, ?)`
-            ).bind(sid, form.id, stu.id, cg.id, caregiverPhone, genId('fb') + genShortCode(), idx, ts + 86400, ts, ts).run();
-            await syncSessionToOutbox(env, sid);
-            createdAny = true;
-          }
-          if (createdAny) {
-            const created = await env.DB.prepare(
-              `SELECT id FROM sessions WHERE form_id = ? AND caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded') ORDER BY queue_rank ASC LIMIT 1`
-            ).bind(form.id, caregiverPhone).first();
-            if (created) {
-              await startOrResumeSession(env, created.id, caregiverPhone, true);
-              return;
-            }
-          }
-          if (skippedBySiblingNames.length > 0) {
-            await sendWhatsAppMessage(env, {
-              to: caregiverPhone.replace(/^\+/, ''),
-              type: 'text',
-              text: { body: `ℹ️ Consent for *${form.title}* (${skippedBySiblingNames.join(', ')}) has already been completed by another registered caregiver.` }
-            });
-            return;
-          }
-          if (alreadyCompletedBySelf.length > 0) {
-            await sendWhatsAppMessage(env, {
-              to: caregiverPhone.replace(/^\+/, ''),
-              type: 'text',
-              text: { body: `✅ Your response for *${form.title}* (${alreadyCompletedBySelf.join(', ')}) has already been submitted.` }
-            });
-            return;
-          }
-        }
+      // Verify student is actually eligible for this form (either in Include \ Exclude or already dispatched to another caregiver)
+      let isEligible = usesTargetConfig && eligibleSet.has(stu.id);
+      if (!isEligible) {
+        const anyStuSession = await env.DB.prepare(
+          `SELECT id FROM sessions WHERE form_id = ? AND student_id = ? LIMIT 1`
+        ).bind(form.id, stu.id).first();
+        isEligible = Boolean(anyStuSession);
       }
-      if (skippedBySiblingNames.length > 0) {
-        await sendWhatsAppMessage(env, {
-          to: caregiverPhone.replace(/^\+/, ''),
-          type: 'text',
-          text: { body: `ℹ️ Consent for *${form.title}* (${skippedBySiblingNames.join(', ')}) has already been completed by another registered caregiver.` }
-        });
+      if (!isEligible) {
+        continue;
+      }
+
+      const sibDone = await findCompletedSiblingSession(env, form.id, stu.id, '');
+      if (sibDone) {
+        if (!skippedBySiblingNames.includes(stu.full_name)) skippedBySiblingNames.push(stu.full_name);
+        continue;
+      }
+
+      const sid = genId('ses');
+      await env.DB.prepare(
+        `INSERT OR IGNORE INTO sessions (id, form_id, student_id, caregiver_id, caregiver_phone, fallback_token, status, queue_rank, current_q_idx, answers_json, window_expires_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, 0, '{}', ?, ?, ?)`
+      ).bind(sid, form.id, stu.id, cg.id, caregiverPhone, genId('fb') + genShortCode(), idx, ts + 86400, ts, ts).run();
+      await syncSessionToOutbox(env, sid);
+      createdAny = true;
+    }
+
+    if (createdAny) {
+      const created = await env.DB.prepare(
+        `SELECT id FROM sessions WHERE form_id = ? AND caregiver_phone = ? AND status NOT IN ('completed', 'declined', 'superseded') ORDER BY queue_rank ASC LIMIT 1`
+      ).bind(form.id, caregiverPhone).first();
+      if (created) {
+        await startOrResumeSession(env, created.id, caregiverPhone, true);
         return;
       }
     }
+    if (skippedBySiblingNames.length > 0) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: `ℹ️ Consent for *${form.title}* (${skippedBySiblingNames.join(', ')}) has already been completed by another registered caregiver.` }
+      });
+      return;
+    }
+    if (alreadyCompletedBySelf.length > 0) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: `✅ Your response for *${form.title}* (${alreadyCompletedBySelf.join(', ')}) has already been submitted.` }
+      });
+      return;
+    }
+
+    await recordAuditEvent(env, {
+      wamid,
+      caregiver_phone: caregiverPhone,
+      form_id: form.id,
+      action: 'UNAUTHORIZED_START_ATTEMPT',
+      value_text: `Caregiver not in target list (or excluded) attempted START ${code}`
+    });
+    await sendWhatsAppMessage(env, {
+      to: caregiverPhone.replace(/^\+/, ''),
+      type: 'text',
+      text: { body: `ℹ️ *${form.title}* is not assigned to your child(ren). No action is needed. Please contact the form teacher if you think this is an error.` }
+    });
+    return;
   }
 
   // 3. Explicit command payloads (start / confirm / edit / doc)
@@ -2016,44 +2168,6 @@ async function handleApi(request, env, ctx) {
     return jsonResp({ ok: true }, 200, request, env);
   }
 
-function deriveStudentLevel(student) {
-  const g = String(student?.grade || '').trim();
-  if (g) return g;
-  const cls = String(student?.class_name || '').trim();
-  const pref = cls.match(/^(P\d+|S\d+|Sec\s*\d+|K\d+|JC\d+)/i);
-  if (pref) return pref[1].replace(/\s+/g, ' ').toUpperCase().replace(/^SEC/, 'Sec');
-  const num = cls.match(/^(\d+)/);
-  if (num) return `Level ${num[1]}`;
-  return 'Unassigned';
-}
-
-function parseTargetConfig(raw) {
-  const empty = {
-    include: { allStudents: false, levels: [], classes: [], groups: [], students: [] },
-    exclude: { levels: [], classes: [], groups: [], students: [] }
-  };
-  if (!raw) return empty;
-  const obj = typeof raw === 'string' ? safeJsonParse(raw, null) : raw;
-  if (!obj || typeof obj !== 'object') return empty;
-  const inc = obj.include || {};
-  const exc = obj.exclude || {};
-  return {
-    include: {
-      allStudents: Boolean(inc.allStudents || obj.all_students),
-      levels: Array.isArray(inc.levels) ? [...new Set(inc.levels.map(String))] : (Array.isArray(obj.levels) ? [...new Set(obj.levels.map(String))] : []),
-      classes: Array.isArray(inc.classes) ? [...new Set(inc.classes.map(String))] : (Array.isArray(obj.class_names) ? [...new Set(obj.class_names.map(String))] : []),
-      groups: Array.isArray(inc.groups) ? [...new Set(inc.groups.map(String))] : (Array.isArray(obj.group_ids) ? [...new Set(obj.group_ids.map(String))] : []),
-      students: Array.isArray(inc.students) ? [...new Set(inc.students.map(String))] : (Array.isArray(obj.student_ids) ? [...new Set(obj.student_ids.map(String))] : [])
-    },
-    exclude: {
-      levels: Array.isArray(exc.levels) ? [...new Set(exc.levels.map(String))] : (Array.isArray(obj.exclude_levels) ? [...new Set(obj.exclude_levels.map(String))] : []),
-      classes: Array.isArray(exc.classes) ? [...new Set(exc.classes.map(String))] : (Array.isArray(obj.exclude_class_names) ? [...new Set(obj.exclude_class_names.map(String))] : []),
-      groups: Array.isArray(exc.groups) ? [...new Set(exc.groups.map(String))] : (Array.isArray(obj.exclude_group_ids) ? [...new Set(obj.exclude_group_ids.map(String))] : []),
-      students: Array.isArray(exc.students) ? [...new Set(exc.students.map(String))] : (Array.isArray(obj.exclude_student_ids) ? [...new Set(obj.exclude_student_ids.map(String))] : [])
-    }
-  };
-}
-
   // ---------- FORMS & DISPATCH ----------
   if (path === '/api/forms' && method === 'GET') {
     const query = user.role === 'admin'
@@ -2195,60 +2309,13 @@ function parseTargetConfig(raw) {
     }
 
     const body = await request.json().catch(() => ({}));
-    const cfg = parseTargetConfig(body.target_config || body);
-
-    const { results: activeStudents } = await env.DB.prepare(
-      `SELECT id, full_name, class_name, grade FROM students WHERE status = 'active'`
-    ).all();
-    const { results: allGroupMembers } = await env.DB.prepare(`SELECT group_id, student_id FROM group_members`).all();
-
-    const groupMemberMap = {};
-    for (const gm of allGroupMembers || []) {
-      if (!groupMemberMap[gm.group_id]) groupMemberMap[gm.group_id] = new Set();
-      groupMemberMap[gm.group_id].add(gm.student_id);
-    }
-
-    const activeById = new Map((activeStudents || []).map((s) => [s.id, { ...s, level: deriveStudentLevel(s) }]));
-    const incLevels = new Set(cfg.include.levels);
-    const incClasses = new Set(cfg.include.classes);
-    const excLevels = new Set(cfg.exclude.levels);
-    const excClasses = new Set(cfg.exclude.classes);
-
-    const includedSet = new Set();
-    for (const s of activeById.values()) {
-      if (cfg.include.allStudents || incLevels.has(s.level) || incClasses.has(s.class_name)) {
-        includedSet.add(s.id);
-      }
-    }
-    for (const gid of cfg.include.groups) {
-      for (const sid of groupMemberMap[gid] || []) {
-        if (activeById.has(sid)) includedSet.add(sid);
-      }
-    }
-    for (const sid of cfg.include.students) {
-      if (activeById.has(sid)) includedSet.add(sid);
-    }
+    const { cfg, activeById, includedSet, eligibleIds } = await resolveTargetStudentIds(env, body.target_config || body);
 
     if (includedSet.size === 0) {
       return jsonResp({ ok: false, error: 'Select at least one level, class, group, or student to send to.' }, 400, request, env);
     }
 
-    const excludedSet = new Set();
-    for (const s of activeById.values()) {
-      if (excLevels.has(s.level) || excClasses.has(s.class_name)) {
-        excludedSet.add(s.id);
-      }
-    }
-    for (const gid of cfg.exclude.groups) {
-      for (const sid of groupMemberMap[gid] || []) {
-        excludedSet.add(sid);
-      }
-    }
-    for (const sid of cfg.exclude.students) {
-      excludedSet.add(sid);
-    }
-
-    const studentIds = [...includedSet].filter((sid) => !excludedSet.has(sid));
+    const studentIds = [...eligibleIds];
     const excludedCount = includedSet.size - studentIds.length;
     if (studentIds.length === 0) {
       return jsonResp({ ok: false, error: 'All included students were removed by your exclusion list (0 final recipients).' }, 400, request, env);
