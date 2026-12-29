@@ -33,6 +33,11 @@
   - `backend/config.js` must have `APP_ENV = "Prod"` and `worker/wrangler.toml` must target `consent-form` in the Prod repo.
 - After every change: push to Dev, deploy Dev Worker/D1 + Dev GAS + Dev GitHub Pages + Dev AI Studio, run live visible browser tests on **both Desktop (`1280×800`) and Mobile (`390×844`) viewports** against the live Dev URLs so the user can watch, resolve any visual/layout/functional issues observed on either viewport and retest, and **ALWAYS wait for explicit user verification and confirmation before pushing to Prod**.
 
+## Release Changelog & Device-Aware Walkthrough Clips (Mandatory for Every Deployed Update)
+- Whenever frontend/user-facing changes are deployed, update `frontend/changelog.json` with a new `latestVersion` and a plain, **non-technical** release entry so every user immediately sees the **"What's New"** modal as soon as their frontend updates.
+- For changes that introduce or alter user workflows or interactive features, record short, clear **Desktop (`1280×800`)** and **Mobile (`390×844`)** walkthrough clips (`.mp4` in `frontend/media/changelog/`) and reference both `video.desktop` and `video.mobile` on those changelog items so desktop users automatically see the desktop clip and mobile users automatically see the mobile clip.
+- Omit clips for minor visual polish or background fixes that do not require an interactive walkthrough.
+
 ## Google AI Studio GitHub Sync (In-Place Pull & Republish)
 - **For all future updates:** do **not** delete and recreate the AI Studio app. Open the existing app under `digitalsolutionssne@gmail.com` → **Settings → GitHub → Check sync status → Pull updates from GitHub → Republish** in place.
 
