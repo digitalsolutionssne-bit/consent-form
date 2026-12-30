@@ -37,6 +37,107 @@ body {
   animation: modalIn 160ms ease-out forwards;
 }
 
+/* Pronounced, high-clarity outlines for fields, cards, modals & interactive components (Light & OLED Dark) */
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]),
+select,
+textarea {
+  border-color: #94a3b8 !important; /* slate-400 in light mode */
+  border-width: 1.5px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):hover,
+select:hover,
+textarea:hover {
+  border-color: #64748b !important;
+}
+
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):focus,
+select:focus,
+textarea:focus {
+  border-color: #10b981 !important;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.28);
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]),
+.dark select,
+.dark textarea {
+  border-color: #52525b !important; /* zinc-600 — clearly visible on pure black */
+  background-color: #09090b;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):hover,
+.dark select:hover,
+.dark textarea:hover {
+  border-color: #71717a !important;
+}
+
+.dark input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="hidden"]):focus,
+.dark select:focus,
+.dark textarea:focus {
+  border-color: #34d399 !important;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.35);
+}
+
+/* Pronounced Card, Section, Modal & Button Outlines */
+main .border,
+#modal-root .border,
+header.border-b,
+nav.border-t {
+  border-color: #cbd5e1;
+}
+
+main button.border,
+main a.border,
+#modal-root button.border,
+#modal-root a.border {
+  border-color: #94a3b8;
+}
+
+.dark main .border,
+.dark #modal-root .border,
+.dark header.border-b,
+.dark nav.border-t {
+  border-color: #3f3f46; /* zinc-700 */
+}
+
+.dark main button.border,
+.dark main a.border,
+.dark #modal-root button.border,
+.dark #modal-root a.border {
+  border-color: #52525b; /* zinc-600 */
+}
+
+/* Preserve vibrant semantic borders (emerald, teal, rose, amber, dashed dividers) */
+.dark [class*="border-emerald-"],
+[class*="border-emerald-"] {
+  border-color: rgba(16, 185, 129, 0.65) !important;
+}
+
+.dark [class*="border-teal-"],
+[class*="border-teal-"] {
+  border-color: rgba(20, 184, 166, 0.65) !important;
+}
+
+.dark [class*="border-rose-"],
+[class*="border-rose-"] {
+  border-color: rgba(244, 63, 94, 0.65) !important;
+}
+
+.dark [class*="border-amber-"],
+[class*="border-amber-"] {
+  border-color: rgba(245, 158, 11, 0.65) !important;
+}
+
+.dark .border-t.border-dashed {
+  border-color: #3f3f46;
+}
+
+.dark [role="dialog"] {
+  border-color: #52525b !important;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
 /* Custom thin scrollbars */
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: rgba(100, 116, 139, 0.35); border-radius: 9999px; }
