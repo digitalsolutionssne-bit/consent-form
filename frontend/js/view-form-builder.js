@@ -294,13 +294,14 @@ export async function renderFormBuilder(container, editFormId = null) {
 
         <!-- Questions -->
         <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3">
-          <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs font-extrabold uppercase tracking-wider text-slate-400">Questions (1 at a time)</span>
-            <button id="btn-add-q" type="button" class="px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-emerald-600 text-white text-xs font-bold inline-flex items-center gap-1">
-              ${icon('plus', 'w-3.5 h-3.5')} Add Question
+            <button id="btn-add-q-top" type="button" title="Insert a new question at the top (before Question 1)"
+              class="px-3 py-1.5 rounded-full border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 text-slate-600 dark:text-neutral-300 text-xs font-bold inline-flex items-center gap-1 transition-colors">
+              ${icon('plus', 'w-3.5 h-3.5')} Add at Top
             </button>
           </div>
-          <div id="fb-questions-list" class="space-y-3"></div>
+          <div id="fb-questions-list" class="space-y-2"></div>
         </div>
       </div>
 
@@ -567,6 +568,14 @@ export async function renderFormBuilder(container, editFormId = null) {
           ` : ''}
 
           ${rulesHtml}
+        </div>
+        <div class="flex items-center gap-2.5 py-1">
+          <div class="flex-1 border-t border-dashed border-slate-200 dark:border-neutral-800"></div>
+          <button type="button" data-q-insert-after="${idx}" title="Add a new question below Question ${idx + 1}"
+            class="px-3.5 py-1 rounded-full border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 hover:border-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 hover:text-emerald-700 dark:hover:text-emerald-300 text-slate-500 dark:text-neutral-400 text-[11px] font-bold inline-flex items-center gap-1 shadow-2xs transition-colors">
+            ${icon('plus', 'w-3.5 h-3.5')} <span>Add Question</span>
+          </button>
+          <div class="flex-1 border-t border-dashed border-slate-200 dark:border-neutral-800"></div>
         </div>
       `;
     }).join('');
@@ -866,6 +875,13 @@ export async function renderFormBuilder(container, editFormId = null) {
       renderQuestions();
       renderPreview();
     }));
+    qWrap.querySelectorAll('[data-q-insert-after]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const afterIdx = Number(btn.getAttribute('data-q-insert-after'));
+        insertQuestionAt(afterIdx + 1);
+      });
+    });
+
     qWrap.querySelectorAll('[data-q-del]').forEach((el) => el.addEventListener('click', async () => {
       const idx = Number(el.getAttribute('data-q-del'));
       const removed = draft.questions[idx];
@@ -1001,11 +1017,36 @@ export async function renderFormBuilder(container, editFormId = null) {
     });
   });
 
-  document.getElementById('btn-add-q')?.addEventListener('click', () => {
-    const n = draft.questions.length + 1;
-    draft.questions.push({ id: `q${n}_${Date.now().toString(36).slice(-3)}`, type: 'text', shortLabel: `Q${n}`, prompt: '', options: [], showIf: null, showBranch: false });
+  function insertQuestionAt(targetIdx) {
+    const pos = Math.max(0, Math.min(targetIdx, draft.questions.length));
+    const uid = `q_${Date.now().toString(36).slice(-4)}_${Math.random().toString(36).slice(2, 4)}`;
+    draft.questions.splice(pos, 0, {
+      id: uid,
+      type: 'text',
+      shortLabel: `Q${pos + 1}`,
+      prompt: '',
+      options: [],
+      showIf: null,
+      showBranch: false
+    });
+    previewStep = pos + 1;
     renderQuestions();
     renderPreview();
+    const newCard = document.querySelector(`[data-q-card="${pos}"]`);
+    const newLabelInput = document.querySelector(`[data-q-label="${pos}"]`);
+    if (newCard) {
+      newCard.classList.add('ring-2', 'ring-emerald-500');
+      newCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setTimeout(() => newCard.classList.remove('ring-2', 'ring-emerald-500'), 1400);
+    }
+    if (newLabelInput) {
+      newLabelInput.focus();
+      newLabelInput.select();
+    }
+  }
+
+  document.getElementById('btn-add-q-top')?.addEventListener('click', () => {
+    insertQuestionAt(0);
   });
 
   document.getElementById('fb-file')?.addEventListener('change', async (e) => {

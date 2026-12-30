@@ -1,6 +1,23 @@
 {
-  "latestVersion": "2026.12.30-4",
+  "latestVersion": "2026.12.30-5",
   "releases": [
+    {
+      "version": "2026.12.30-5",
+      "date": "30 Dec 2026",
+      "headline": "Add Questions Right Where You Want Them",
+      "intro": "Inserting a new question in the exact spot you need is now one tap away.",
+      "items": [
+        {
+          "title": "Inline '+ Add Question' Pill Below Every Question",
+          "summary": "Each question in the Form Builder now has a clean '+ Add Question' pill button right beneath it (plus '+ Add at Top' at the top of the list), so you can insert a question exactly where you want it without having to drag it up from the bottom. Existing conditions stay safely linked automatically.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-30-insert-q-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-30-insert-q-mobile.mp4",
+            "caption": "Inserting a new question directly between existing questions"
+          }
+        }
+      ]
+    },
     {
       "version": "2026.12.30-4",
       "date": "30 Dec 2026",
