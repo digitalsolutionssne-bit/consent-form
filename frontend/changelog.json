@@ -1,6 +1,18 @@
 {
-  "latestVersion": "2026.12.30-6",
+  "latestVersion": "2026.12.31-1",
   "releases": [
+    {
+      "version": "2026.12.31-1",
+      "date": "31 Dec 2026",
+      "headline": "Smoother Auto-Close Date & Time Picker on All Devices",
+      "intro": "Setting an optional closing date and time is now more reliable on iPhone, Android, and desktop browsers.",
+      "items": [
+        {
+          "title": "Separate Closing Date & Time Fields with Live Confirmation",
+          "summary": "Auto-Close now uses separate Date and Time (SGT) boxes so icons stay visible in Dark Mode, iPhone and Android pickers fit neatly without overflowing, and picking a date automatically defaults the time to 23:59 SGT with a live preview confirmation."
+        }
+      ]
+    },
     {
       "version": "2026.12.30-6",
       "date": "30 Dec 2026",

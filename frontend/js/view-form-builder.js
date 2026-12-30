@@ -9,10 +9,10 @@ import { openSendFormModal } from './view-dashboard.js';
 import { LiveSync } from './live-sync.js';
 import { mountTargetingWidget, normalizeTargetConfig } from './targeting.js';
 
-function formatSgtDateTimeInput(epochSec) {
-  if (!epochSec) return '';
+function splitSgtDateTimeParts(epochSec) {
+  if (!epochSec) return { date: '', time: '' };
   const d = new Date(Number(epochSec) * 1000);
-  if (Number.isNaN(d.getTime())) return '';
+  if (Number.isNaN(d.getTime())) return { date: '', time: '' };
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Singapore',
     year: 'numeric',
@@ -24,7 +24,25 @@ function formatSgtDateTimeInput(epochSec) {
   }).formatToParts(d);
   const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
   const hh = map.hour === '24' ? '00' : map.hour;
-  return `${map.year}-${map.month}-${map.day}T${hh}:${map.minute}`;
+  return {
+    date: `${map.year}-${map.month}-${map.day}`,
+    time: `${hh}:${map.minute}`
+  };
+}
+
+function parseSgtDateTimeEpoch(dateStr, timeStr) {
+  const cleanDate = String(dateStr || '').trim();
+  if (!cleanDate) return null;
+  const dateMatch = cleanDate.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!dateMatch) return null;
+  const cleanTime = String(timeStr || '').trim();
+  const timeMatch = cleanTime.match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  const hh = timeMatch ? String(Math.min(23, Math.max(0, Number(timeMatch[1])))).padStart(2, '0') : '23';
+  const mm = timeMatch ? String(Math.min(59, Math.max(0, Number(timeMatch[2])))).padStart(2, '0') : '59';
+  const ss = timeMatch && timeMatch[3] ? String(Math.min(59, Math.max(0, Number(timeMatch[3])))).padStart(2, '0') : '00';
+  const ms = Date.parse(`${dateMatch[1]}-${dateMatch[2]}-${dateMatch[3]}T${hh}:${mm}:${ss}+08:00`);
+  if (Number.isNaN(ms)) return null;
+  return Math.floor(ms / 1000);
 }
 
 function normalizeShowIf(raw) {
@@ -112,6 +130,7 @@ export async function renderFormBuilder(container, editFormId = null) {
     }
   }
 
+  const initialDeadlineParts = existingForm ? splitSgtDateTimeParts(existingForm.deadline_at) : { date: '', time: '' };
   const draft = existingForm
     ? {
         id: existingForm.id,
@@ -120,7 +139,8 @@ export async function renderFormBuilder(container, editFormId = null) {
         title: existingForm.title || '',
         sender_label: existingForm.sender_label || '',
         description: existingForm.description || '',
-        deadline_datetime: formatSgtDateTimeInput(existingForm.deadline_at),
+        deadline_date: initialDeadlineParts.date,
+        deadline_time: initialDeadlineParts.time,
         dual_caregiver_mode: 'either',
         dispatch_mode: existingForm.dispatch_mode === 'template_push' ? 'template_push' : 'caregiver_link',
         drive_file_id: existingForm.drive_file_id || '',
@@ -148,7 +168,8 @@ export async function renderFormBuilder(container, editFormId = null) {
         title: '',
         sender_label: '',
         description: '',
-        deadline_datetime: '',
+        deadline_date: '',
+        deadline_time: '',
         dual_caregiver_mode: 'either',
         dispatch_mode: 'caregiver_link',
         drive_file_id: '',
@@ -247,21 +268,34 @@ export async function renderFormBuilder(container, editFormId = null) {
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-sm font-bold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <div>
-              <label for="fb-sender" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">Form Owner *</label>
-              <input id="fb-sender" type="text" value="${escapeHtml(draft.sender_label)}" placeholder="Form Owner's Name" aria-label="Form Owner's Name" title="Form Owner's Name"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-            </div>
+          <div>
+            <label for="fb-sender" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">Form Owner *</label>
+            <input id="fb-sender" type="text" value="${escapeHtml(draft.sender_label)}" placeholder="Form Owner's Name" aria-label="Form Owner's Name" title="Form Owner's Name"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+          </div>
 
-            <div>
-              <div class="flex items-center justify-between mb-1.5">
-                <label for="fb-deadline" class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Auto-Close Date &amp; Time (Optional)</label>
-                <button id="fb-deadline-clear" type="button" class="text-[10px] font-bold text-rose-500 hover:underline ${draft.deadline_datetime ? '' : 'hidden'}">Clear</button>
+          <!-- Separate Cross-Device Date + Time (SGT) Auto-Close Picker -->
+          <div class="p-3 rounded-xl border border-slate-200/80 dark:border-neutral-800 bg-slate-50/50 dark:bg-black/40 space-y-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 inline-flex items-center gap-1.5">
+                ${icon('clock', 'w-3.5 h-3.5 text-amber-500')} Auto-Close Date &amp; Time (Optional · SGT)
+              </span>
+              <button id="fb-deadline-clear" type="button" class="text-[11px] font-bold text-rose-500 hover:underline ${draft.deadline_date ? '' : 'hidden'}">Clear</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div class="min-w-0">
+                <label for="fb-deadline-date" class="block text-[10px] font-bold text-slate-500 dark:text-neutral-400 mb-1">Closing Date</label>
+                <input id="fb-deadline-date" type="date" value="${escapeHtml(draft.deadline_date)}" aria-label="Auto-Close Date"
+                  class="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
               </div>
-              <input id="fb-deadline" type="datetime-local" value="${escapeHtml(draft.deadline_datetime)}" aria-label="Auto-Close Date and Time (Optional)" title="Optional date and time to automatically close this form (SGT)"
-                class="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
-              <div class="mt-1 text-[10px] text-slate-400 leading-snug">Closes form automatically &amp; adds deadline to default parent message.</div>
+              <div class="min-w-0">
+                <label for="fb-deadline-time" class="block text-[10px] font-bold text-slate-500 dark:text-neutral-400 mb-1">Closing Time (24h · SGT)</label>
+                <input id="fb-deadline-time" type="time" value="${escapeHtml(draft.deadline_time)}" aria-label="Auto-Close Time (SGT)"
+                  class="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+              </div>
+            </div>
+            <div id="fb-deadline-hint" class="text-[11px] text-slate-400 leading-snug">
+              Optional. Leave blank to keep open manually, or pick a date (time defaults to 23:59 SGT). Automatically added to the default parent message.
             </div>
           </div>
 
@@ -773,19 +807,6 @@ export async function renderFormBuilder(container, editFormId = null) {
       });
       el.addEventListener('change', () => renderQuestions());
     });
-    qWrap.querySelectorAll('[data-q-branch-toggle]').forEach((el) => el.addEventListener('click', () => {
-      const i = Number(el.getAttribute('data-q-branch-toggle'));
-      const q = draft.questions[i];
-      const cond = normalizeShowIf(q.showIf);
-      q.showBranch = !q.showBranch;
-      // When opening conditional logic for the first time on a question, seed 1 smart default rule
-      if (q.showBranch && !cond) {
-        const def = makeDefaultRule(i);
-        if (def) q.showIf = { match: 'all', rules: [def] };
-      }
-      renderQuestions();
-      renderPreview();
-    }));
     qWrap.querySelectorAll('[data-q-match]').forEach((el) => el.addEventListener('click', () => {
       const i = Number(el.getAttribute('data-q-match'));
       const val = el.getAttribute('data-match-val') === 'any' ? 'any' : 'all';
@@ -925,11 +946,9 @@ export async function renderFormBuilder(container, editFormId = null) {
     const box = document.getElementById('wa-live-preview');
     const title = draft.title || 'Science Excursion';
     const sender = draft.sender_label || "Form Owner's Name";
-    const deadlineEpoch = draft.deadline_datetime
-      ? Math.floor(new Date(`${draft.deadline_datetime}:00+08:00`).getTime() / 1000)
-      : null;
-    const deadlineNote = deadlineEpoch && !Number.isNaN(deadlineEpoch)
-      ? `<div class="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">Closes: ${escapeHtml(formatDateTime(deadlineEpoch))}</div>`
+    const deadlineEpoch = parseSgtDateTimeEpoch(draft.deadline_date, draft.deadline_time);
+    const deadlineNote = deadlineEpoch
+      ? `<div class="text-[11px] text-amber-700 dark:text-amber-300 font-semibold">Closes: ${escapeHtml(formatDateTime(deadlineEpoch))} SGT</div>`
       : '';
     const totalSteps = draft.questions.length + 2;
     previewStep = Math.max(0, Math.min(previewStep, totalSteps - 1));
@@ -987,18 +1006,56 @@ export async function renderFormBuilder(container, editFormId = null) {
 
   document.getElementById('fb-title')?.addEventListener('input', (e) => { draft.title = e.target.value; renderPreview(); });
   document.getElementById('fb-sender')?.addEventListener('input', (e) => { draft.sender_label = e.target.value; renderPreview(); });
-  document.getElementById('fb-deadline')?.addEventListener('change', (e) => {
-    draft.deadline_datetime = e.target.value;
-    document.getElementById('fb-deadline-clear')?.classList.toggle('hidden', !draft.deadline_datetime);
+  function updateDeadlineHint() {
+    const hintEl = document.getElementById('fb-deadline-hint');
+    const clearBtn = document.getElementById('fb-deadline-clear');
+    const hasDate = Boolean(draft.deadline_date);
+    clearBtn?.classList.toggle('hidden', !hasDate && !draft.deadline_time);
+    if (!hintEl) return;
+
+    const epoch = parseSgtDateTimeEpoch(draft.deadline_date, draft.deadline_time);
+    if (!epoch) {
+      hintEl.className = 'text-[11px] text-slate-400 leading-snug';
+      hintEl.textContent = 'Optional. Leave blank to keep open manually, or pick a date (time defaults to 23:59 SGT). Automatically added to the default parent message.';
+      return;
+    }
+    const isPast = epoch <= Math.floor(Date.now() / 1000);
+    if (isPast) {
+      hintEl.className = 'text-[11px] font-bold text-amber-600 dark:text-amber-400 leading-snug';
+      hintEl.textContent = `Heads-up: ${formatDateTime(epoch)} SGT is already in the past — saving will auto-close this form immediately.`;
+    } else {
+      hintEl.className = 'text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 leading-snug';
+      hintEl.textContent = `Will auto-close on ${formatDateTime(epoch)} SGT (added automatically to the default parent message).`;
+    }
+  }
+
+  function syncDeadlineFromInputs(autoFillTime = false) {
+    const dateEl = document.getElementById('fb-deadline-date');
+    const timeEl = document.getElementById('fb-deadline-time');
+    draft.deadline_date = String(dateEl?.value || '').trim();
+    if (autoFillTime && draft.deadline_date && !String(timeEl?.value || '').trim()) {
+      timeEl.value = '23:59';
+    }
+    draft.deadline_time = String(timeEl?.value || '').trim();
+    updateDeadlineHint();
     renderPreview();
-  });
+  }
+
+  const deadlineDateEl = document.getElementById('fb-deadline-date');
+  const deadlineTimeEl = document.getElementById('fb-deadline-time');
+  deadlineDateEl?.addEventListener('input', () => syncDeadlineFromInputs(true));
+  deadlineDateEl?.addEventListener('change', () => syncDeadlineFromInputs(true));
+  deadlineTimeEl?.addEventListener('input', () => syncDeadlineFromInputs(false));
+  deadlineTimeEl?.addEventListener('change', () => syncDeadlineFromInputs(false));
   document.getElementById('fb-deadline-clear')?.addEventListener('click', () => {
-    draft.deadline_datetime = '';
-    const el = document.getElementById('fb-deadline');
-    if (el) el.value = '';
-    document.getElementById('fb-deadline-clear')?.classList.add('hidden');
+    draft.deadline_date = '';
+    draft.deadline_time = '';
+    if (deadlineDateEl) deadlineDateEl.value = '';
+    if (deadlineTimeEl) deadlineTimeEl.value = '';
+    updateDeadlineHint();
     renderPreview();
   });
+  updateDeadlineHint();
 
   document.getElementById('prev-step-btn')?.addEventListener('click', () => { previewStep = Math.max(0, previewStep - 1); renderPreview(); });
   document.getElementById('next-step-btn')?.addEventListener('click', () => { previewStep = Math.min(draft.questions.length + 1, previewStep + 1); renderPreview(); });
@@ -1140,14 +1197,12 @@ export async function renderFormBuilder(container, editFormId = null) {
       if (!ok) return;
     }
 
-    let deadlineAt = null;
-    if (draft.deadline_datetime) {
-      const isoWithTz = draft.deadline_datetime.length === 16
-        ? `${draft.deadline_datetime}:00+08:00`
-        : `${draft.deadline_datetime}+08:00`;
-      const parsedMs = new Date(isoWithTz).getTime();
-      if (!Number.isNaN(parsedMs)) deadlineAt = Math.floor(parsedMs / 1000);
-    }
+    // Always read latest DOM values in case browser updated date/time without firing change before click
+    const liveDateEl = document.getElementById('fb-deadline-date');
+    const liveTimeEl = document.getElementById('fb-deadline-time');
+    if (liveDateEl) draft.deadline_date = String(liveDateEl.value || '').trim();
+    if (liveTimeEl) draft.deadline_time = String(liveTimeEl.value || '').trim();
+    const deadlineAt = parseSgtDateTimeEpoch(draft.deadline_date, draft.deadline_time);
 
     const cleanQuestions = draft.questions.map(({ showBranch, ...q }) => ({
       ...q,

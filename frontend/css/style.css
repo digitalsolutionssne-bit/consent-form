@@ -1,9 +1,11 @@
 :root {
+  color-scheme: light;
   --wa-bg: #efeae2;
   --wa-out: #d9fdd3;
   --wa-in: #ffffff;
 }
 .dark {
+  color-scheme: dark;
   --wa-bg: #050505;
   --wa-out: #064e3b;
   --wa-in: #141414;
@@ -136,6 +138,31 @@ main a.border,
 .dark [role="dialog"] {
   border-color: #52525b !important;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
+}
+
+/* Cross-device reliability for Date & Time inputs (iOS Safari, Android Chrome, Desktop) */
+input[type="date"],
+input[type="time"],
+input[type="datetime-local"] {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator,
+input[type="time"]::-webkit-calendar-picker-indicator,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator {
+  cursor: pointer;
+  opacity: 0.8;
+  transition: opacity 150ms ease;
+}
+
+input[type="date"]::-webkit-calendar-picker-indicator:hover,
+input[type="time"]::-webkit-calendar-picker-indicator:hover,
+input[type="datetime-local"]::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
 }
 
 /* Custom thin scrollbars */
