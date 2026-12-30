@@ -213,9 +213,9 @@ export function initThemeToggle() {
 }
 
 export const DEFAULT_SHARE_MESSAGE_TEMPLATE =
-  'Please complete the consent form "{{title}}" via WhatsApp by tapping this link and sending the pre-filled message:\n' +
-  '{{link}}\n' +
-  '{{deadline_line}}' +
+  'Dear Parents,\n\n' +
+  'Please receive the consent form for {{title}}. Please complete the consent form "{{title}}" by {{deadline}} via WhatsApp by tapping this link and sending the pre-filled message:\n' +
+  '{{link}}\n\n' +
   '(Or message: START {{code}})';
 
 export function formatDateTime(secOrIso) {
@@ -225,9 +225,27 @@ export function formatDateTime(secOrIso) {
   return d.toLocaleString('en-SG', { timeZone: 'Asia/Singapore', dateStyle: 'medium', timeStyle: 'short' });
 }
 
+export function formatDateTimeDdMmmYyyy(secOrIso) {
+  if (!secOrIso) return '';
+  const d = typeof secOrIso === 'number' ? new Date(secOrIso * 1000) : new Date(secOrIso);
+  if (isNaN(d.getTime())) return '';
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Singapore',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true
+  }).formatToParts(d);
+  const map = Object.fromEntries(parts.map((p) => [p.type, p.value]));
+  const dayPeriod = map.dayPeriod ? ` ${String(map.dayPeriod).toLowerCase()}` : '';
+  return `${map.day} ${map.month} ${map.year}, ${map.hour}:${map.minute}${dayPeriod}`;
+}
+
 export function renderDefaultShareMessage({ template, title, link, code, owner = '', deadlineAt = null }) {
   const tpl = String(template || '').trim() || DEFAULT_SHARE_MESSAGE_TEMPLATE;
-  const formattedDeadline = deadlineAt ? formatDateTime(Number(deadlineAt)) : '';
+  const formattedDeadline = deadlineAt ? formatDateTimeDdMmmYyyy(Number(deadlineAt)) : '';
   const deadlineLine = formattedDeadline
     ? `\nPlease respond by ${formattedDeadline} (this form closes automatically after that time).\n`
     : '\n';
@@ -238,7 +256,7 @@ export function renderDefaultShareMessage({ template, title, link, code, owner =
     .replace(/\{\{\s*code\s*\}\}/gi, String(code || ''))
     .replace(/\{\{\s*owner\s*\}\}/gi, String(owner || ''))
     .replace(/\{\{\s*deadline_line\s*\}\}/gi, deadlineLine)
-    .replace(/\{\{\s*deadline\s*\}\}/gi, formattedDeadline || 'No deadline set');
+    .replace(/\{\{\s*deadline\s*\}\}/gi, formattedDeadline || 'the deadline');
 
   // If custom template omitted {{deadline_line}} and {{deadline}} but the form DOES have an auto-close time, append it automatically
   if (formattedDeadline && !/\{\{\s*deadline(_line)?\s*\}\}/i.test(tpl)) {

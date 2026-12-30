@@ -220,9 +220,9 @@ function parseCookies(cookieHeader) {
 // =========================================================
 
 const DEFAULT_SHARE_MESSAGE =
-  'Please complete the consent form "{{title}}" via WhatsApp by tapping this link and sending the pre-filled message:\n' +
-  '{{link}}\n' +
-  '{{deadline_line}}' +
+  'Dear Parents,\n\n' +
+  'Please receive the consent form for {{title}}. Please complete the consent form "{{title}}" by {{deadline}} via WhatsApp by tapping this link and sending the pre-filled message:\n' +
+  '{{link}}\n\n' +
   '(Or message: START {{code}})';
 
 async function getSetting(env, key, fallback = '') {
@@ -2920,6 +2920,10 @@ async function handleApi(request, env, ctx) {
     const questions = sanitizeQuestionsShowIf(Array.isArray(body.questions) ? body.questions : []);
     if (!title || questions.length === 0) {
       return jsonResp({ ok: false, error: 'Form title and at least one question are required' }, 400, request, env);
+    }
+    const deadlineEpoch = Number(body.deadline_at || 0);
+    if (!deadlineEpoch || Number.isNaN(deadlineEpoch) || deadlineEpoch <= 0) {
+      return jsonResp({ ok: false, error: 'Auto-Close Date & Time is required.' }, 400, request, env);
     }
     const ts = nowSec();
     const id = body.id || genId('frm');

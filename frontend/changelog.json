@@ -1,6 +1,22 @@
 {
-  "latestVersion": "2026.12.31-1",
+  "latestVersion": "2026.12.31-2",
   "releases": [
+    {
+      "version": "2026.12.31-2",
+      "date": "31 Dec 2026",
+      "headline": "Required Auto-Close Date & Time + Updated Parent Message",
+      "intro": "Every consent form now includes a clear closing deadline in both the form settings and default parent message.",
+      "items": [
+        {
+          "title": "Auto-Close Date & Time Is Now Required",
+          "summary": "Form owners must set a Closing Date & Time (SGT) before saving a form (time still auto-defaults to 23:59 SGT when you choose a date)."
+        },
+        {
+          "title": "Updated Default Caregiver Message",
+          "summary": "The default WhatsApp parent message now greets parents politely and automatically includes the form title and closing deadline in DD MMM YYYY format with the direct WhatsApp link."
+        }
+      ]
+    },
     {
       "version": "2026.12.31-1",
       "date": "31 Dec 2026",

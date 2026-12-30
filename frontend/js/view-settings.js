@@ -33,10 +33,10 @@ export async function renderSettingsView(container) {
   const currentDefaultMsg = settings.default_share_message || DEFAULT_SHARE_MESSAGE_TEMPLATE;
   const placeholders = [
     ['{{title}}', 'Form Title'],
+    ['{{deadline}}', 'Auto-Close Date & Time'],
     ['{{link}}', 'WhatsApp Link'],
     ['{{code}}', 'Short Code'],
-    ['{{owner}}', 'Form Owner'],
-    ['{{deadline_line}}', 'Auto-Close Notice']
+    ['{{owner}}', 'Form Owner']
   ];
 
   container.innerHTML = `
@@ -66,7 +66,7 @@ export async function renderSettingsView(container) {
             ` : ''}
           </div>
 
-          <textarea id="default-share-msg-input" rows="5" ${isAdmin ? '' : 'disabled'}
+          <textarea id="default-share-msg-input" rows="6" ${isAdmin ? '' : 'disabled'}
             class="w-full p-3 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500">${escapeHtml(currentDefaultMsg)}</textarea>
 
           <div class="space-y-1.5">
@@ -81,7 +81,7 @@ export async function renderSettingsView(container) {
               `).join('')}
             </div>
             <p class="text-[11px] text-slate-400 leading-relaxed">
-              Tip: <code class="font-mono">{{deadline_line}}</code> automatically adds the form's auto-close date &amp; time when set, and hides cleanly when not set.
+              Tip: <code class="font-mono">{{deadline}}</code> inserts the form's auto-close date &amp; time in <code class="font-mono">DD MMM YYYY, h:mm am/pm</code> format automatically.
             </p>
           </div>
 

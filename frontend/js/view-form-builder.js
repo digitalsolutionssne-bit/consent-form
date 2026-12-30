@@ -274,28 +274,28 @@ export async function renderFormBuilder(container, editFormId = null) {
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
           </div>
 
-          <!-- Separate Cross-Device Date + Time (SGT) Auto-Close Picker -->
-          <div class="p-3 rounded-xl border border-slate-200/80 dark:border-neutral-800 bg-slate-50/50 dark:bg-black/40 space-y-2">
+          <!-- Separate Cross-Device Date + Time (SGT) Auto-Close Picker (Required) -->
+          <div id="fb-deadline-box" class="p-3 rounded-xl border border-slate-200/80 dark:border-neutral-800 bg-slate-50/50 dark:bg-black/40 space-y-2 transition-all">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400 inline-flex items-center gap-1.5">
-                ${icon('clock', 'w-3.5 h-3.5 text-amber-500')} Auto-Close Date &amp; Time (Optional · SGT)
+                ${icon('clock', 'w-3.5 h-3.5 text-amber-500')} Auto-Close Date &amp; Time (SGT) *
               </span>
               <button id="fb-deadline-clear" type="button" class="text-[11px] font-bold text-rose-500 hover:underline ${draft.deadline_date ? '' : 'hidden'}">Clear</button>
             </div>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <div class="min-w-0">
-                <label for="fb-deadline-date" class="block text-[10px] font-bold text-slate-500 dark:text-neutral-400 mb-1">Closing Date</label>
-                <input id="fb-deadline-date" type="date" value="${escapeHtml(draft.deadline_date)}" aria-label="Auto-Close Date"
+                <label for="fb-deadline-date" class="block text-[10px] font-bold text-slate-500 dark:text-neutral-400 mb-1">Closing Date *</label>
+                <input id="fb-deadline-date" type="date" required value="${escapeHtml(draft.deadline_date)}" aria-label="Auto-Close Date (Required)"
                   class="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
               </div>
               <div class="min-w-0">
-                <label for="fb-deadline-time" class="block text-[10px] font-bold text-slate-500 dark:text-neutral-400 mb-1">Closing Time (24h · SGT)</label>
-                <input id="fb-deadline-time" type="time" value="${escapeHtml(draft.deadline_time)}" aria-label="Auto-Close Time (SGT)"
+                <label for="fb-deadline-time" class="block text-[10px] font-bold text-slate-500 dark:text-neutral-400 mb-1">Closing Time (24h · SGT) *</label>
+                <input id="fb-deadline-time" type="time" required value="${escapeHtml(draft.deadline_time)}" aria-label="Auto-Close Time SGT (Required)"
                   class="w-full min-w-0 px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-black text-xs font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500" />
               </div>
             </div>
             <div id="fb-deadline-hint" class="text-[11px] text-slate-400 leading-snug">
-              Optional. Leave blank to keep open manually, or pick a date (time defaults to 23:59 SGT). Automatically added to the default parent message.
+              Required. Pick a closing date &amp; time (time defaults to 23:59 SGT). Automatically shown in the default parent message.
             </div>
           </div>
 
@@ -1016,7 +1016,7 @@ export async function renderFormBuilder(container, editFormId = null) {
     const epoch = parseSgtDateTimeEpoch(draft.deadline_date, draft.deadline_time);
     if (!epoch) {
       hintEl.className = 'text-[11px] text-slate-400 leading-snug';
-      hintEl.textContent = 'Optional. Leave blank to keep open manually, or pick a date (time defaults to 23:59 SGT). Automatically added to the default parent message.';
+      hintEl.textContent = 'Required. Pick a closing date & time (time defaults to 23:59 SGT). Automatically shown in the default parent message.';
       return;
     }
     const isPast = epoch <= Math.floor(Date.now() / 1000);
@@ -1203,6 +1203,17 @@ export async function renderFormBuilder(container, editFormId = null) {
     if (liveDateEl) draft.deadline_date = String(liveDateEl.value || '').trim();
     if (liveTimeEl) draft.deadline_time = String(liveTimeEl.value || '').trim();
     const deadlineAt = parseSgtDateTimeEpoch(draft.deadline_date, draft.deadline_time);
+    if (!deadlineAt) {
+      showToast('Please set the Auto-Close Date & Time (SGT).', 'warning', 4000);
+      const box = document.getElementById('fb-deadline-box');
+      if (box) {
+        box.classList.add('ring-2', 'ring-rose-500');
+        box.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        setTimeout(() => box.classList.remove('ring-2', 'ring-rose-500'), 1800);
+      }
+      liveDateEl?.focus();
+      return;
+    }
 
     const cleanQuestions = draft.questions.map(({ showBranch, ...q }) => ({
       ...q,
