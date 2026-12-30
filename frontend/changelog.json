@@ -4,8 +4,8 @@
     {
       "version": "2026.12.30-4",
       "date": "30 Dec 2026",
-      "headline": "Safe Form Deletion, Archive Menu & Admin Permanent Delete",
-      "intro": "You can now tidy up your Forms list safely without worrying about losing responses by mistake.",
+      "headline": "Archive Menu, Admin Permanent Delete & Multi-Condition Questions",
+      "intro": "You can now tidy up old forms safely in a dedicated Archive menu and set multiple conditions per question in the Form Builder.",
       "items": [
         {
           "title": "Delete Forms Safely to a Separate Archive Menu",
@@ -14,6 +14,15 @@
             "desktop": "./media/changelog/v2026-12-30-archive-desktop.mp4",
             "mobile": "./media/changelog/v2026-12-30-archive-mobile.mp4",
             "caption": "Archiving a form, restoring from the Archive menu, and setting the Admin Permanent Delete Password"
+          }
+        },
+        {
+          "title": "Multiple Conditions per Question (ALL / ANY Rules)",
+          "summary": "When building or editing a form, you can now add multiple conditions to any question and choose whether ALL (AND) or ANY (OR) of them must match — using 'is', 'is not', 'contains', or 'is answered', with automatic option dropdowns and smart safeguards when reordering or deleting questions.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-30-conditions-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-30-conditions-mobile.mp4",
+            "caption": "Adding multiple conditions with ALL (AND) / ANY (OR) logic in the Form Builder"
           }
         }
       ]

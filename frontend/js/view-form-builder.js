@@ -27,6 +27,47 @@ function formatSgtDateTimeInput(epochSec) {
   return `${map.year}-${map.month}-${map.day}T${hh}:${map.minute}`;
 }
 
+function normalizeShowIf(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (Array.isArray(raw.rules)) {
+    const rules = raw.rules
+      .filter((r) => r && r.questionId)
+      .map((r) => ({
+        questionId: String(r.questionId),
+        operator: ['equals', 'not_equals', 'contains', 'not_empty'].includes(r.operator) ? r.operator : 'equals',
+        value: String(r.value ?? r.equals ?? '')
+      }));
+    if (!rules.length) return null;
+    return { match: raw.match === 'any' ? 'any' : 'all', rules };
+  }
+  if (raw.questionId) {
+    return {
+      match: 'all',
+      rules: [{
+        questionId: String(raw.questionId),
+        operator: ['equals', 'not_equals', 'contains', 'not_empty'].includes(raw.operator) ? raw.operator : 'equals',
+        value: String(raw.value ?? raw.equals ?? '')
+      }]
+    };
+  }
+  return null;
+}
+
+function cloneShowIf(raw) {
+  const norm = normalizeShowIf(raw);
+  if (!norm) return null;
+  return { match: norm.match, rules: norm.rules.map((r) => ({ ...r })) };
+}
+
+function formatRuleText(rule, questions) {
+  const qIdx = questions.findIndex((x) => x.id === rule.questionId);
+  const qObj = qIdx >= 0 ? questions[qIdx] : null;
+  const qLabel = qObj ? `Q${qIdx + 1} (${qObj.shortLabel || qObj.id})` : rule.questionId;
+  if (rule.operator === 'not_empty') return `${qLabel} is answered`;
+  const opTxt = rule.operator === 'not_equals' ? 'is not' : (rule.operator === 'contains' ? 'contains' : 'is');
+  return `${qLabel} ${opTxt} "${rule.value || '…'}"`;
+}
+
 export async function renderFormBuilder(container, editFormId = null) {
   container.innerHTML = `<div class="p-10 text-center text-xs text-slate-400">Loading...</div>`;
 
@@ -90,12 +131,15 @@ export async function renderFormBuilder(container, editFormId = null) {
         wa_media_id: existingForm.wa_media_id || '',
         wa_media_uploaded_at: Number(existingForm.wa_media_uploaded_at || 0),
         target_config: normalizeTargetConfig(existingForm.target_config || existingForm.target_summary),
-        questions: (existingForm.questions || []).map((q) => ({
-          ...q,
-          options: Array.isArray(q.options) ? [...q.options] : [],
-          showIf: q.showIf ? { ...q.showIf } : null,
-          showBranch: Boolean(q.showIf?.questionId)
-        }))
+        questions: (existingForm.questions || []).map((q) => {
+          const normShowIf = cloneShowIf(q.showIf);
+          return {
+            ...q,
+            options: Array.isArray(q.options) ? [...q.options] : [],
+            showIf: normShowIf,
+            showBranch: Boolean(normShowIf?.rules?.length)
+          };
+        })
       }
     : {
         id: null,
@@ -133,7 +177,7 @@ export async function renderFormBuilder(container, editFormId = null) {
             prompt: 'Does your child have any food allergies or medical conditions we should note?',
             options: ['No', 'Yes'],
             flagOnValues: ['Yes'],
-            showIf: { questionId: 'q1', equals: 'Yes - I Consent' },
+            showIf: { match: 'all', rules: [{ questionId: 'q1', operator: 'equals', value: 'Yes - I Consent' }] },
             showBranch: true
           },
           {
@@ -143,7 +187,7 @@ export async function renderFormBuilder(container, editFormId = null) {
             prompt: 'Please specify allergies, medication, or emergency notes.',
             options: [],
             flagIfNonEmpty: true,
-            showIf: { questionId: 'q2', equals: 'Yes' },
+            showIf: { match: 'all', rules: [{ questionId: 'q2', operator: 'equals', value: 'Yes' }] },
             showBranch: true
           }
         ]
@@ -383,8 +427,98 @@ export async function renderFormBuilder(container, editFormId = null) {
     qWrap.innerHTML = draft.questions.map((q, idx) => {
       const priorQs = draft.questions.slice(0, idx);
       const showOpts = ['consent', 'buttons', 'list'].includes(q.type);
-      const hasBranch = Boolean(q.showIf?.questionId) || q.showBranch;
+      const cond = normalizeShowIf(q.showIf);
+      const rules = cond?.rules || [];
+      const matchMode = cond?.match || 'all';
+      const hasBranch = rules.length > 0 || q.showBranch;
       const ansCnt = answeredCountByQid[q.id] || 0;
+
+      const branchBadgeLabel = rules.length > 1
+        ? `${rules.length} · ${matchMode === 'any' ? 'ANY' : 'ALL'}`
+        : (rules.length === 1 ? '1' : '');
+
+      const rulesHtml = priorQs.length && hasBranch ? `
+        <div class="p-3 rounded-xl border border-emerald-200/70 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <div class="flex flex-wrap items-center gap-1.5 font-bold text-slate-600 dark:text-neutral-300">
+              <span>Show this question when</span>
+              ${rules.length >= 2 ? `
+                <div class="inline-flex rounded-lg bg-slate-200/80 dark:bg-neutral-900 p-0.5 text-[10px] font-extrabold">
+                  <button type="button" data-q-match="${idx}" data-match-val="all"
+                    class="px-2 py-0.5 rounded-md transition-colors ${matchMode === 'all' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-500 dark:text-neutral-400'}">ALL (AND)</button>
+                  <button type="button" data-q-match="${idx}" data-match-val="any"
+                    class="px-2 py-0.5 rounded-md transition-colors ${matchMode === 'any' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-500 dark:text-neutral-400'}">ANY (OR)</button>
+                </div>
+                <span>of these match:</span>
+              ` : `<span>this condition matches:</span>`}
+            </div>
+            ${rules.length > 0 ? `
+              <button type="button" data-q-cond-clear="${idx}" class="text-[10px] font-bold text-slate-400 hover:text-rose-500 underline">
+                Clear all
+              </button>
+            ` : ''}
+          </div>
+
+          <div class="space-y-2">
+            ${rules.length === 0 ? `
+              <div class="text-[11px] text-slate-400 italic">Always shown. Tap "+ Add Condition" below to add a rule.</div>
+            ` : rules.map((rule, rIdx) => {
+              const targetQ = priorQs.find((pq) => pq.id === rule.questionId) || priorQs[0];
+              const targetOpts = targetQ && ['consent', 'buttons', 'list'].includes(targetQ.type) && Array.isArray(targetQ.options) && targetQ.options.length > 0
+                ? targetQ.options.map((o) => String(o.label || o))
+                : [];
+              const useOptSelect = targetOpts.length > 0 && (rule.operator === 'equals' || rule.operator === 'not_equals');
+              const valMismatch = useOptSelect && rule.value && !targetOpts.some((o) => o.toLowerCase() === String(rule.value).toLowerCase());
+
+              return `
+                <div class="space-y-1">
+                  ${rIdx > 0 ? `<div class="text-[10px] font-extrabold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 pl-1">${matchMode === 'any' ? 'OR' : 'AND'}</div>` : ''}
+                  <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-1.5">
+                    <select data-rule-q="${idx}:${rIdx}" aria-label="Condition question"
+                      class="sm:flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px] font-semibold">
+                      ${priorQs.map((pq, pIdx) => `<option value="${escapeHtml(pq.id)}" ${rule.questionId === pq.id ? 'selected' : ''}>Q${pIdx + 1}. ${escapeHtml(pq.shortLabel || pq.prompt || `Question ${pIdx + 1}`)}</option>`).join('')}
+                    </select>
+                    <select data-rule-op="${idx}:${rIdx}" aria-label="Condition operator"
+                      class="sm:w-28 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px] font-bold">
+                      <option value="equals" ${rule.operator === 'equals' ? 'selected' : ''}>is</option>
+                      <option value="not_equals" ${rule.operator === 'not_equals' ? 'selected' : ''}>is not</option>
+                      <option value="contains" ${rule.operator === 'contains' ? 'selected' : ''}>contains</option>
+                      <option value="not_empty" ${rule.operator === 'not_empty' ? 'selected' : ''}>is answered</option>
+                    </select>
+                    ${rule.operator === 'not_empty' ? `
+                      <div class="sm:flex-1 px-2.5 py-1.5 rounded-lg bg-slate-100/80 dark:bg-neutral-900 text-[11px] text-slate-400 italic">Any answer</div>
+                    ` : useOptSelect ? `
+                      <select data-rule-val="${idx}:${rIdx}" aria-label="Condition answer value"
+                        class="sm:flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border ${valMismatch ? 'border-amber-400 dark:border-amber-600' : 'border-slate-200 dark:border-neutral-800'} bg-white dark:bg-neutral-950 text-[11px] font-semibold">
+                        <option value="">Choose option...</option>
+                        ${valMismatch ? `<option value="${escapeHtml(rule.value)}" selected>${escapeHtml(rule.value)} (not in current options)</option>` : ''}
+                        ${targetOpts.map((opt) => `<option value="${escapeHtml(opt)}" ${String(rule.value).toLowerCase() === opt.toLowerCase() ? 'selected' : ''}>${escapeHtml(opt)}</option>`).join('')}
+                      </select>
+                    ` : `
+                      <input type="text" data-rule-val="${idx}:${rIdx}" value="${escapeHtml(rule.value || '')}" placeholder="Answer value..."
+                        aria-label="Condition answer value"
+                        class="sm:flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px]" />
+                    `}
+                    <button type="button" data-rule-del="${idx}:${rIdx}" title="Remove condition" aria-label="Remove condition"
+                      class="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/50 self-end sm:self-auto shrink-0">
+                      ${icon('x', 'w-3.5 h-3.5')}
+                    </button>
+                  </div>
+                  ${valMismatch ? `<div class="text-[10px] font-semibold text-amber-600 dark:text-amber-400 pl-1">Note: "${escapeHtml(rule.value)}" does not match any option in Q${priorQs.indexOf(targetQ) + 1}. Pick an updated option above.</div>` : ''}
+                </div>
+              `;
+            }).join('')}
+          </div>
+
+          <div class="pt-0.5">
+            <button type="button" data-rule-add="${idx}"
+              class="px-2.5 py-1 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-neutral-950 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors">
+              ${icon('plus', 'w-3 h-3')} Add Condition
+            </button>
+          </div>
+        </div>
+      ` : '';
+
       return `
         <div class="p-3.5 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2.5 transition-all" data-q-card="${idx}" data-q-idx="${idx}">
           <div class="flex flex-wrap items-center justify-between gap-2">
@@ -409,9 +543,10 @@ export async function renderFormBuilder(container, editFormId = null) {
                 <option value="media" ${q.type === 'media' ? 'selected' : ''}>Upload</option>
               </select>
               ${priorQs.length ? `
-                <button type="button" data-q-branch-toggle="${idx}" title="Conditional branching" aria-label="Toggle branching"
-                  class="p-1.5 rounded-lg ${q.showIf?.questionId ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-400' : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-neutral-800'}">
+                <button type="button" data-q-branch-toggle="${idx}" title="Conditional branching (${rules.length} condition${rules.length === 1 ? '' : 's'})" aria-label="Toggle conditional branching"
+                  class="px-2 py-1.5 rounded-lg inline-flex items-center gap-1 text-[10px] font-extrabold transition-colors ${rules.length > 0 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-neutral-800'}">
                   ${icon('branch', 'w-3.5 h-3.5')}
+                  ${branchBadgeLabel ? `<span>${branchBadgeLabel}</span>` : ''}
                 </button>
               ` : ''}
               ${draft.questions.length > 1 ? `
@@ -431,16 +566,7 @@ export async function renderFormBuilder(container, editFormId = null) {
               class="w-full px-3 py-2 rounded-lg border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 text-xs" />
           ` : ''}
 
-          ${priorQs.length && hasBranch ? `
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
-              <select data-q-cond-id="${idx}" class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px]">
-                <option value="">Always show</option>
-                ${priorQs.map((pq, pIdx) => `<option value="${escapeHtml(pq.id)}" ${q.showIf?.questionId === pq.id ? 'selected' : ''}>If Q${pIdx + 1} (${escapeHtml(pq.shortLabel)}) =</option>`).join('')}
-              </select>
-              <input type="text" data-q-cond-val="${idx}" value="${escapeHtml(q.showIf?.equals || '')}" placeholder="Answer value (e.g. Yes)"
-                class="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 text-[11px] ${q.showIf?.questionId ? '' : 'opacity-50'}" />
-            </div>
-          ` : ''}
+          ${rulesHtml}
         </div>
       `;
     }).join('');
@@ -449,7 +575,7 @@ export async function renderFormBuilder(container, editFormId = null) {
       if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= draft.questions.length || toIdx >= draft.questions.length) {
         return;
       }
-      const next = draft.questions.map((q) => ({ ...q, showIf: q.showIf ? { ...q.showIf } : null }));
+      const next = draft.questions.map((q) => ({ ...q, showIf: cloneShowIf(q.showIf) }));
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
 
@@ -460,39 +586,53 @@ export async function renderFormBuilder(container, editFormId = null) {
         labelById[q.id] = q.shortLabel || `Q${i + 1}`;
       });
 
-      const invalidList = [];
+      const invalidRules = [];
       next.forEach((q, i) => {
-        if (!q.showIf || !q.showIf.questionId) return;
-        const depIdx = posById[q.showIf.questionId];
-        if (depIdx === undefined || depIdx >= i) {
-          invalidList.push({
-            question: q,
-            label: q.shortLabel || `Q${i + 1}`,
-            depLabel: labelById[q.showIf.questionId] || q.showIf.questionId
-          });
-        }
+        const cond = normalizeShowIf(q.showIf);
+        if (!cond) return;
+        cond.rules.forEach((rule) => {
+          const depIdx = posById[rule.questionId];
+          if (depIdx === undefined || depIdx >= i) {
+            invalidRules.push({
+              question: q,
+              ruleQuestionId: rule.questionId,
+              label: q.shortLabel || `Q${i + 1}`,
+              depLabel: labelById[rule.questionId] || rule.questionId
+            });
+          }
+        });
       });
 
-      if (invalidList.length > 0) {
-        const bulletLines = invalidList
-          .map((item) => `• "${item.label}" (conditioned on "${item.depLabel}")`)
+      if (invalidRules.length > 0) {
+        const bulletLines = invalidRules
+          .map((item) => `• "${item.label}" → condition on "${item.depLabel}"`)
           .join('\n');
         const ok = await customConfirm(
-          'Remove Invalid Branching?',
-          `Moving this question breaks conditional branching that depends on an earlier question:\n\n${bulletLines}\n\nContinue reordering and automatically remove ${invalidList.length === 1 ? 'this branching rule' : 'these branching rules'}?`,
+          'Remove Invalid Conditions?',
+          `Moving this question breaks ${invalidRules.length === 1 ? 'a conditional rule' : `${invalidRules.length} conditional rules`} that depend on an earlier question:\n\n${bulletLines}\n\nContinue reordering and automatically remove only ${invalidRules.length === 1 ? 'this broken condition' : 'these broken conditions'} (valid conditions will be kept)?`,
           'Reorder & Remove',
           true
         );
         if (!ok) return;
-        for (const item of invalidList) {
-          item.question.showIf = null;
-          item.question.showBranch = false;
-        }
+        next.forEach((q, i) => {
+          const cond = normalizeShowIf(q.showIf);
+          if (!cond) return;
+          const kept = cond.rules.filter((r) => {
+            const depIdx = posById[r.questionId];
+            return depIdx !== undefined && depIdx < i;
+          });
+          if (kept.length > 0) {
+            q.showIf = { match: cond.match, rules: kept };
+          } else {
+            q.showIf = null;
+            q.showBranch = false;
+          }
+        });
         draft.questions = next;
         previewStep = 0;
         renderQuestions();
         renderPreview();
-        showToast(`Reordered & removed ${invalidList.length} invalid branch${invalidList.length > 1 ? 'es' : ''}.`, 'warning');
+        showToast(`Reordered & removed ${invalidRules.length} invalid condition${invalidRules.length > 1 ? 's' : ''}.`, 'warning');
         return;
       }
 
@@ -594,6 +734,15 @@ export async function renderFormBuilder(container, editFormId = null) {
       });
     });
 
+    function makeDefaultRule(qIdx) {
+      const prior = draft.questions[qIdx - 1];
+      if (!prior) return null;
+      const firstOpt = ['consent', 'buttons', 'list'].includes(prior.type) && prior.options?.length
+        ? String(prior.options[0].label || prior.options[0])
+        : '';
+      return { questionId: prior.id, operator: 'equals', value: firstOpt };
+    }
+
     qWrap.querySelectorAll('[data-q-type]').forEach((el) => el.addEventListener('change', (e) => {
       const i = Number(el.getAttribute('data-q-type'));
       draft.questions[i].type = e.target.value;
@@ -602,36 +751,129 @@ export async function renderFormBuilder(container, editFormId = null) {
       renderQuestions();
       renderPreview();
     }));
-    qWrap.querySelectorAll('[data-q-label]').forEach((el) => el.addEventListener('input', (e) => {
-      draft.questions[Number(el.getAttribute('data-q-label'))].shortLabel = e.target.value;
-      renderPreview();
-    }));
+    qWrap.querySelectorAll('[data-q-label]').forEach((el) => {
+      el.addEventListener('input', (e) => {
+        draft.questions[Number(el.getAttribute('data-q-label'))].shortLabel = e.target.value;
+        renderPreview();
+      });
+      el.addEventListener('change', () => renderQuestions());
+    });
     qWrap.querySelectorAll('[data-q-prompt]').forEach((el) => el.addEventListener('input', (e) => {
       draft.questions[Number(el.getAttribute('data-q-prompt'))].prompt = e.target.value;
       renderPreview();
     }));
-    qWrap.querySelectorAll('[data-q-opts]').forEach((el) => el.addEventListener('input', (e) => {
-      draft.questions[Number(el.getAttribute('data-q-opts'))].options = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
-      renderPreview();
-    }));
+    qWrap.querySelectorAll('[data-q-opts]').forEach((el) => {
+      el.addEventListener('input', (e) => {
+        draft.questions[Number(el.getAttribute('data-q-opts'))].options = e.target.value.split(',').map((s) => s.trim()).filter(Boolean);
+        renderPreview();
+      });
+      el.addEventListener('change', () => renderQuestions());
+    });
     qWrap.querySelectorAll('[data-q-branch-toggle]').forEach((el) => el.addEventListener('click', () => {
       const i = Number(el.getAttribute('data-q-branch-toggle'));
-      draft.questions[i].showBranch = !draft.questions[i].showBranch;
+      const q = draft.questions[i];
+      const cond = normalizeShowIf(q.showIf);
+      q.showBranch = !q.showBranch;
+      // When opening conditional logic for the first time on a question, seed 1 smart default rule
+      if (q.showBranch && !cond) {
+        const def = makeDefaultRule(i);
+        if (def) q.showIf = { match: 'all', rules: [def] };
+      }
       renderQuestions();
+      renderPreview();
     }));
-    qWrap.querySelectorAll('[data-q-cond-id]').forEach((el) => el.addEventListener('change', (e) => {
-      const i = Number(el.getAttribute('data-q-cond-id'));
-      draft.questions[i].showIf = e.target.value ? { questionId: e.target.value, equals: draft.questions[i].showIf?.equals || '' } : null;
+    qWrap.querySelectorAll('[data-q-match]').forEach((el) => el.addEventListener('click', () => {
+      const i = Number(el.getAttribute('data-q-match'));
+      const val = el.getAttribute('data-match-val') === 'any' ? 'any' : 'all';
+      const cond = normalizeShowIf(draft.questions[i].showIf);
+      if (cond) {
+        draft.questions[i].showIf = { match: val, rules: cond.rules };
+        renderQuestions();
+        renderPreview();
+      }
+    }));
+    qWrap.querySelectorAll('[data-q-cond-clear]').forEach((el) => el.addEventListener('click', () => {
+      const i = Number(el.getAttribute('data-q-cond-clear'));
+      draft.questions[i].showIf = null;
+      draft.questions[i].showBranch = false;
       renderQuestions();
+      renderPreview();
     }));
-    qWrap.querySelectorAll('[data-q-cond-val]').forEach((el) => el.addEventListener('input', (e) => {
-      const i = Number(el.getAttribute('data-q-cond-val'));
-      if (draft.questions[i].showIf) draft.questions[i].showIf.equals = e.target.value;
+    qWrap.querySelectorAll('[data-rule-add]').forEach((el) => el.addEventListener('click', () => {
+      const i = Number(el.getAttribute('data-rule-add'));
+      const q = draft.questions[i];
+      const cond = normalizeShowIf(q.showIf) || { match: 'all', rules: [] };
+      const usedIds = new Set(cond.rules.map((r) => r.questionId));
+      const priorQs = draft.questions.slice(0, i);
+      const nextTarget = priorQs.find((pq) => !usedIds.has(pq.id)) || priorQs[priorQs.length - 1];
+      if (!nextTarget) return;
+      const firstOpt = ['consent', 'buttons', 'list'].includes(nextTarget.type) && nextTarget.options?.length
+        ? String(nextTarget.options[0].label || nextTarget.options[0])
+        : '';
+      cond.rules.push({ questionId: nextTarget.id, operator: 'equals', value: firstOpt });
+      q.showIf = cond;
+      q.showBranch = true;
+      renderQuestions();
+      renderPreview();
+    }));
+    qWrap.querySelectorAll('[data-rule-q]').forEach((el) => el.addEventListener('change', (e) => {
+      const [qi, ri] = el.getAttribute('data-rule-q').split(':').map(Number);
+      const cond = normalizeShowIf(draft.questions[qi].showIf);
+      if (!cond || !cond.rules[ri]) return;
+      const newQId = e.target.value;
+      const targetQ = draft.questions.find((pq) => pq.id === newQId);
+      const firstOpt = targetQ && ['consent', 'buttons', 'list'].includes(targetQ.type) && targetQ.options?.length
+        ? String(targetQ.options[0].label || targetQ.options[0])
+        : '';
+      cond.rules[ri].questionId = newQId;
+      cond.rules[ri].value = firstOpt;
+      draft.questions[qi].showIf = cond;
+      renderQuestions();
+      renderPreview();
+    }));
+    qWrap.querySelectorAll('[data-rule-op]').forEach((el) => el.addEventListener('change', (e) => {
+      const [qi, ri] = el.getAttribute('data-rule-op').split(':').map(Number);
+      const cond = normalizeShowIf(draft.questions[qi].showIf);
+      if (!cond || !cond.rules[ri]) return;
+      cond.rules[ri].operator = e.target.value;
+      if (e.target.value === 'not_empty') cond.rules[ri].value = '';
+      draft.questions[qi].showIf = cond;
+      renderQuestions();
+      renderPreview();
+    }));
+    qWrap.querySelectorAll('[data-rule-val]').forEach((el) => {
+      const handler = (e) => {
+        const [qi, ri] = el.getAttribute('data-rule-val').split(':').map(Number);
+        const cond = normalizeShowIf(draft.questions[qi].showIf);
+        if (!cond || !cond.rules[ri]) return;
+        cond.rules[ri].value = e.target.value;
+        draft.questions[qi].showIf = cond;
+        renderPreview();
+      };
+      el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', handler);
+    });
+    qWrap.querySelectorAll('[data-rule-del]').forEach((el) => el.addEventListener('click', () => {
+      const [qi, ri] = el.getAttribute('data-rule-del').split(':').map(Number);
+      const cond = normalizeShowIf(draft.questions[qi].showIf);
+      if (!cond) return;
+      cond.rules.splice(ri, 1);
+      if (cond.rules.length === 0) {
+        draft.questions[qi].showIf = null;
+        draft.questions[qi].showBranch = false;
+      } else {
+        draft.questions[qi].showIf = cond;
+      }
+      renderQuestions();
+      renderPreview();
     }));
     qWrap.querySelectorAll('[data-q-del]').forEach((el) => el.addEventListener('click', async () => {
       const idx = Number(el.getAttribute('data-q-del'));
       const removed = draft.questions[idx];
-      const dependents = draft.questions.filter((q, i) => i !== idx && q.showIf?.questionId === removed.id);
+      const dependents = draft.questions.filter((q, i) => {
+        if (i === idx) return false;
+        const c = normalizeShowIf(q.showIf);
+        return Boolean(c && c.rules.some((r) => r.questionId === removed.id));
+      });
       const ansCnt = answeredCountByQid[removed.id] || 0;
 
       if (ansCnt > 0 || dependents.length > 0) {
@@ -640,18 +882,25 @@ export async function renderFormBuilder(container, editFormId = null) {
           warnings.push(`• ${ansCnt} caregiver(s) have ALREADY answered "${removed.shortLabel || removed.id}". Removing it will hide its column from the analytics matrix (raw audit history remains preserved).`);
         }
         if (dependents.length > 0) {
-          warnings.push(`• Conditional branching will also be cleared on: ${dependents.map((q) => `"${q.shortLabel || q.id}"`).join(', ')}.`);
+          warnings.push(`• Conditional rules referencing this question will be removed from: ${dependents.map((q) => `"${q.shortLabel || q.id}"`).join(', ')} (other rules on those questions stay intact).`);
         }
         const ok = await customConfirm(
-          ansCnt > 0 ? 'Remove Answered Question?' : 'Remove Question & Dependent Branching?',
+          ansCnt > 0 ? 'Remove Answered Question?' : 'Remove Question & Dependent Rules?',
           `${warnings.join('\n\n')}\n\nAre you sure you want to remove this question?`,
           'Remove Question',
           true
         );
         if (!ok) return;
         for (const dep of dependents) {
-          dep.showIf = null;
-          dep.showBranch = false;
+          const c = normalizeShowIf(dep.showIf);
+          if (!c) continue;
+          const remaining = c.rules.filter((r) => r.questionId !== removed.id);
+          if (remaining.length > 0) {
+            dep.showIf = { match: c.match, rules: remaining };
+          } else {
+            dep.showIf = null;
+            dep.showBranch = false;
+          }
         }
       }
       draft.questions.splice(idx, 1);
@@ -690,8 +939,16 @@ export async function renderFormBuilder(container, editFormId = null) {
     } else if (previewStep <= draft.questions.length) {
       const q = draft.questions[previewStep - 1];
       const opts = q.options || [];
+      const cond = normalizeShowIf(q.showIf);
+      const condBanner = cond
+        ? `<div class="p-2 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-200 dark:border-emerald-900 text-[10px] text-emerald-800 dark:text-emerald-200 leading-snug break-words">
+            <strong>Shown if ${cond.rules.length > 1 ? (cond.match === 'any' ? 'ANY' : 'ALL') : ''} match:</strong>
+            ${escapeHtml(cond.rules.map((r) => formatRuleText(r, draft.questions)).join(cond.match === 'any' ? ' OR ' : ' AND '))}
+          </div>`
+        : '';
       bubbleHtml = `
         <div class="wa-bubble-bot max-w-[94%] rounded-2xl rounded-tl-xs p-3.5 shadow-xs space-y-2">
+          ${condBanner}
           <div class="text-[11px] text-slate-500 break-words"><strong>(${previewStep}/${draft.questions.length}) ${escapeHtml(title)}</strong> · Alex Lim</div>
           <p class="leading-relaxed break-words">${escapeHtml(q.prompt || '(Question prompt)')}</p>
           ${['consent', 'buttons'].includes(q.type) ? `
@@ -798,6 +1055,18 @@ export async function renderFormBuilder(container, editFormId = null) {
     }
     if (draft.questions.some((q) => !q.prompt.trim())) { showToast('Fill every question prompt.', 'warning'); return; }
 
+    // Validate all multi-condition rules have non-empty values (except 'not_empty')
+    for (let qi = 0; qi < draft.questions.length; qi++) {
+      const c = normalizeShowIf(draft.questions[qi].showIf);
+      if (!c) continue;
+      for (const r of c.rules) {
+        if (r.operator !== 'not_empty' && !String(r.value || '').trim()) {
+          showToast(`Fill in the condition answer value on Question ${qi + 1} (or remove the rule).`, 'warning', 4500);
+          return;
+        }
+      }
+    }
+
     const targetEval = targetingWidget ? targetingWidget.getEvaluation() : null;
     if (targetEval?.isAllExcluded) {
       await customAlert('All Included Students Excluded', 'Your exclusion list removes 100% of the included students (0 final recipients). Please adjust Recipients & Exclusions first.', 'error');
@@ -844,7 +1113,10 @@ export async function renderFormBuilder(container, editFormId = null) {
       if (!Number.isNaN(parsedMs)) deadlineAt = Math.floor(parsedMs / 1000);
     }
 
-    const cleanQuestions = draft.questions.map(({ showBranch, ...q }) => q);
+    const cleanQuestions = draft.questions.map(({ showBranch, ...q }) => ({
+      ...q,
+      showIf: normalizeShowIf(q.showIf)
+    }));
     const targetConfig = targetingWidget ? targetingWidget.getConfig() : draft.target_config;
 
     const res = await apiRequest('/api/forms', {

@@ -619,13 +619,95 @@ function buildReminderTemplatePayload(settings, form, studentName, caregiverName
 // CONVERSATIONAL ONE-QUESTION-AT-A-TIME FSM
 // =========================================================
 
-function getApplicableQuestions(questions, answers) {
-  return (questions || []).filter((q) => {
-    if (!q.showIf || !q.showIf.questionId) return true;
-    const prevVal = answers[q.showIf.questionId];
-    const compare = typeof prevVal === 'object' ? (prevVal.value || prevVal.label || '') : String(prevVal || '');
-    return compare.toLowerCase() === String(q.showIf.equals || '').toLowerCase();
+function normalizeShowIf(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (Array.isArray(raw.rules)) {
+    const rules = raw.rules
+      .filter((r) => r && r.questionId)
+      .map((r) => ({
+        questionId: String(r.questionId),
+        operator: ['equals', 'not_equals', 'contains', 'not_empty'].includes(r.operator) ? r.operator : 'equals',
+        value: String(r.value ?? r.equals ?? '')
+      }));
+    if (!rules.length) return null;
+    return {
+      match: raw.match === 'any' ? 'any' : 'all',
+      rules
+    };
+  }
+  if (raw.questionId) {
+    return {
+      match: 'all',
+      rules: [{
+        questionId: String(raw.questionId),
+        operator: ['equals', 'not_equals', 'contains', 'not_empty'].includes(raw.operator) ? raw.operator : 'equals',
+        value: String(raw.value ?? raw.equals ?? '')
+      }]
+    };
+  }
+  return null;
+}
+
+function sanitizeQuestionsShowIf(questions) {
+  const list = Array.isArray(questions) ? questions : [];
+  const posById = new Map();
+  list.forEach((q, i) => { if (q && q.id) posById.set(String(q.id), i); });
+
+  return list.map((q, i) => {
+    const norm = normalizeShowIf(q?.showIf);
+    if (!norm) return { ...q, showIf: null };
+    const validRules = norm.rules.filter((r) => {
+      const depIdx = posById.get(r.questionId);
+      return depIdx !== undefined && depIdx < i;
+    });
+    if (!validRules.length) return { ...q, showIf: null };
+    return {
+      ...q,
+      showIf: { match: norm.match, rules: validRules }
+    };
   });
+}
+
+function evaluateSingleRule(rule, answers) {
+  const prevVal = answers ? answers[rule.questionId] : undefined;
+  if (prevVal === undefined || prevVal === null || prevVal === '') return false;
+  if (typeof prevVal === 'object' && prevVal.skipped) return false;
+  const actual = (typeof prevVal === 'object' ? String(prevVal.value ?? prevVal.label ?? '') : String(prevVal)).trim();
+  if (!actual) return false;
+  if (rule.operator === 'not_empty') return true;
+  const target = String(rule.value ?? '').trim().toLowerCase();
+  const actualLow = actual.toLowerCase();
+  if (rule.operator === 'not_equals') return actualLow !== target;
+  if (rule.operator === 'contains') return target.length > 0 && actualLow.includes(target);
+  return actualLow === target;
+}
+
+function evaluateQuestionShowIf(q, answers) {
+  const cond = normalizeShowIf(q?.showIf);
+  if (!cond) return true;
+  if (cond.match === 'any') {
+    return cond.rules.some((r) => evaluateSingleRule(r, answers));
+  }
+  return cond.rules.every((r) => evaluateSingleRule(r, answers));
+}
+
+function getApplicableQuestions(questions, answers) {
+  const result = [];
+  const visibleIds = new Set();
+  for (const q of questions || []) {
+    // Only evaluate rules against earlier questions that are themselves visible in the current flow
+    const visibleAnswers = {};
+    for (const vid of visibleIds) {
+      if (answers && Object.prototype.hasOwnProperty.call(answers, vid)) {
+        visibleAnswers[vid] = answers[vid];
+      }
+    }
+    if (evaluateQuestionShowIf(q, visibleAnswers)) {
+      result.push(q);
+      if (q.id) visibleIds.add(q.id);
+    }
+  }
+  return result;
 }
 
 function buildQuestionWhatsAppPayload(toPhone, form, studentName, session, qIdx, applicableQuestions, allQuestions = null, introNote = '') {
@@ -2835,7 +2917,7 @@ async function handleApi(request, env, ctx) {
   if (path === '/api/forms' && method === 'POST') {
     const body = await request.json().catch(() => ({}));
     const title = String(body.title || '').trim();
-    const questions = Array.isArray(body.questions) ? body.questions : [];
+    const questions = sanitizeQuestionsShowIf(Array.isArray(body.questions) ? body.questions : []);
     if (!title || questions.length === 0) {
       return jsonResp({ ok: false, error: 'Form title and at least one question are required' }, 400, request, env);
     }

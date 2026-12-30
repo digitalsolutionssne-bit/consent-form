@@ -35,14 +35,69 @@ export async function renderFallbackFormView(container, token) {
   let singleEditMode = false;
   let followUpGuide = '';
 
+  function normalizeShowIf(raw) {
+    if (!raw || typeof raw !== 'object') return null;
+    if (Array.isArray(raw.rules)) {
+      const rules = raw.rules
+        .filter((r) => r && r.questionId)
+        .map((r) => ({
+          questionId: String(r.questionId),
+          operator: ['equals', 'not_equals', 'contains', 'not_empty'].includes(r.operator) ? r.operator : 'equals',
+          value: String(r.value ?? r.equals ?? '')
+        }));
+      if (!rules.length) return null;
+      return { match: raw.match === 'any' ? 'any' : 'all', rules };
+    }
+    if (raw.questionId) {
+      return {
+        match: 'all',
+        rules: [{
+          questionId: String(raw.questionId),
+          operator: ['equals', 'not_equals', 'contains', 'not_empty'].includes(raw.operator) ? raw.operator : 'equals',
+          value: String(raw.value ?? raw.equals ?? '')
+        }]
+      };
+    }
+    return null;
+  }
+
+  function evalRule(rule, ansObj) {
+    const prev = ansObj ? ansObj[rule.questionId] : undefined;
+    if (prev === undefined || prev === null || prev === '') return false;
+    if (typeof prev === 'object' && prev.skipped) return false;
+    const actual = (typeof prev === 'object' ? String(prev.value ?? prev.label ?? '') : String(prev)).trim();
+    if (!actual) return false;
+    if (rule.operator === 'not_empty') return true;
+    const target = String(rule.value ?? '').trim().toLowerCase();
+    const actualLow = actual.toLowerCase();
+    if (rule.operator === 'not_equals') return actualLow !== target;
+    if (rule.operator === 'contains') return target.length > 0 && actualLow.includes(target);
+    return actualLow === target;
+  }
+
   function getApplicable(ansObj = answers) {
-    return allQs.filter((q) => {
-      if (!q.showIf || !q.showIf.questionId) return true;
-      const prev = ansObj[q.showIf.questionId];
-      if (!prev || (typeof prev === 'object' && prev.skipped)) return false;
-      const cmp = typeof prev === 'object' ? (prev.value || prev.label || '') : String(prev || '');
-      return cmp.toLowerCase() === String(q.showIf.equals || '').toLowerCase();
-    });
+    const out = [];
+    const visibleIds = new Set();
+    for (const q of allQs) {
+      const cond = normalizeShowIf(q.showIf);
+      if (!cond) {
+        out.push(q);
+        if (q.id) visibleIds.add(q.id);
+        continue;
+      }
+      const visAns = {};
+      for (const vid of visibleIds) {
+        if (ansObj && Object.prototype.hasOwnProperty.call(ansObj, vid)) visAns[vid] = ansObj[vid];
+      }
+      const ok = cond.match === 'any'
+        ? cond.rules.some((r) => evalRule(r, visAns))
+        : cond.rules.every((r) => evalRule(r, visAns));
+      if (ok) {
+        out.push(q);
+        if (q.id) visibleIds.add(q.id);
+      }
+    }
+    return out;
   }
 
   function pruneInapplicableAnswers() {
