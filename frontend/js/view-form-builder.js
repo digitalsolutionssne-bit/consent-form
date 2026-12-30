@@ -444,9 +444,9 @@ export async function renderFormBuilder(container, editFormId = null) {
               <span>Show this question when</span>
               ${rules.length >= 2 ? `
                 <div class="inline-flex rounded-lg bg-slate-200/80 dark:bg-neutral-900 p-0.5 text-[10px] font-extrabold">
-                  <button type="button" data-q-match="${idx}" data-match-val="all"
+                  <button type="button" data-q-match="${idx}" data-match-val="all" title="Show this question only when EVERY condition below matches"
                     class="px-2 py-0.5 rounded-md transition-colors ${matchMode === 'all' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-500 dark:text-neutral-400'}">ALL (AND)</button>
-                  <button type="button" data-q-match="${idx}" data-match-val="any"
+                  <button type="button" data-q-match="${idx}" data-match-val="any" title="Show this question when AT LEAST ONE condition below matches"
                     class="px-2 py-0.5 rounded-md transition-colors ${matchMode === 'any' ? 'bg-emerald-600 text-white shadow-xs' : 'text-slate-500 dark:text-neutral-400'}">ANY (OR)</button>
                 </div>
                 <span>of these match:</span>
