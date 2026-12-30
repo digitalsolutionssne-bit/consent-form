@@ -615,9 +615,16 @@ function setFolderFilesPublicRecursive(folder, outArr, category) {
     var f = files.next();
     try {
       f.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+      var fname = f.getName();
+      if (category === 'caregiver_upload' && /^stu_[a-zA-Z0-9]+_\d+_upload_\d+/.test(fname)) {
+        var ext = mimeToExt(f.getMimeType(), fname);
+        var shortTag = f.getId().replace(/[^a-zA-Z0-9]/g, '').slice(-4).toLowerCase();
+        fname = 'upload_' + shortTag + ext;
+        f.setName(fname);
+      }
       outArr.push({
         id: f.getId(),
-        name: f.getName(),
+        name: fname,
         category: category,
         url: 'https://drive.google.com/file/d/' + f.getId() + '/view?usp=sharing'
       });
@@ -690,17 +697,40 @@ function uploadBlobToMetaMedia(blob, phoneNumberId, accessToken) {
   }
 }
 
+function mimeToExt(mimeType, origName) {
+  var m = String(mimeType || '').toLowerCase();
+  if (m.indexOf('pdf') !== -1) return '.pdf';
+  if (m.indexOf('jpeg') !== -1 || m.indexOf('jpg') !== -1) return '.jpg';
+  if (m.indexOf('png') !== -1) return '.png';
+  if (m.indexOf('webp') !== -1) return '.webp';
+  if (m.indexOf('heic') !== -1) return '.heic';
+  var match = String(origName || '').match(/(\.[a-zA-Z0-9]{2,5})$/);
+  return match ? match[1].toLowerCase() : '';
+}
+
+function buildShortUploadName(studentName, origName, mimeType) {
+  var ext = mimeToExt(mimeType, origName);
+  var stuSlug = String(studentName || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+  var tag = Math.floor(Date.now() % 1679616).toString(36);
+  while (tag.length < 4) tag = '0' + tag;
+  var base = stuSlug ? (stuSlug + '_' + tag) : ('file_' + tag);
+  return base + ext;
+}
+
 function handleUploadCaregiverMedia(data) {
   var ws = ensureWorkspace();
   var formId = String(data.formId || 'unknown_form');
-  var studentId = String(data.studentId || 'unknown_student');
-  var fileName = String(data.fileName || 'upload.bin').replace(/[^a-zA-Z0-9._ -]/g, '_');
   var mimeType = String(data.mimeType || 'application/octet-stream');
   var bytes = Utilities.base64Decode(String(data.base64Data || ''));
 
+  var shortName = data.shortFileName
+    ? String(data.shortFileName).replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 28)
+    : buildShortUploadName(data.studentName || '', data.fileName || '', mimeType);
+  if (!shortName) shortName = buildShortUploadName('', '', mimeType);
+
   var formFolder = getOrCreateSubfolder(ws.uploadsFolder, formId);
   var sha256 = bytesToHex(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, bytes));
-  var blob = Utilities.newBlob(bytes, mimeType, studentId + '_' + Date.now() + '_' + fileName);
+  var blob = Utilities.newBlob(bytes, mimeType, shortName);
   var file = formFolder.createFile(blob);
   try {
     file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);

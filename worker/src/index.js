@@ -1841,9 +1841,17 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
       });
       return;
     }
-    const savedMedia = await downloadMetaMediaToDrive(env, mediaObj.id, activeSession.form_id, activeSession.student_id, mediaObj.filename || `upload_${mediaObj.id}`);
+    const savedMedia = await downloadMetaMediaToDrive(
+      env,
+      mediaObj.id,
+      activeSession.form_id,
+      activeSession.student_id,
+      mediaObj.filename || '',
+      activeSession.student_name || ''
+    );
     answerRecord = {
-      label: savedMedia.fileName || 'Uploaded file',
+      label: savedMedia.fileName || 'File',
+      driveFileId: savedMedia.driveFileId || '',
       driveFileUrl: savedMedia.driveFileUrl || '',
       fileSha256: savedMedia.fileSha256 || ''
     };
@@ -2036,15 +2044,35 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
   return { ok: true, status: finalStatus };
 }
 
-async function downloadMetaMediaToDrive(env, mediaId, formId, studentId, fileName) {
-  if (!env.WA_ACCESS_TOKEN) return { fileName, driveFileUrl: '', fileSha256: '' };
+function shortCaregiverUploadName(studentName, origName, mimeType) {
+  const m = String(mimeType || '').toLowerCase();
+  let ext = '';
+  if (m.includes('pdf')) ext = '.pdf';
+  else if (m.includes('jpeg') || m.includes('jpg')) ext = '.jpg';
+  else if (m.includes('png')) ext = '.png';
+  else if (m.includes('webp')) ext = '.webp';
+  else if (m.includes('heic')) ext = '.heic';
+  else {
+    const match = String(origName || '').match(/(\.[a-zA-Z0-9]{2,5})$/);
+    if (match) ext = match[1].toLowerCase();
+  }
+  const slug = String(studentName || '').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12);
+  const tag = genShortCode().slice(0, 4).toLowerCase();
+  return `${slug || 'file'}_${tag}${ext}`;
+}
+
+async function downloadMetaMediaToDrive(env, mediaId, formId, studentId, fileName, studentName = '') {
+  const fallbackName = shortCaregiverUploadName(studentName, fileName, '');
+  if (!env.WA_ACCESS_TOKEN) return { fileName: fallbackName, driveFileId: '', driveFileUrl: '', fileSha256: '' };
   try {
     const metaRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`, {
       headers: { Authorization: `Bearer ${env.WA_ACCESS_TOKEN}` }
     });
     const metaJson = await metaRes.json();
-    if (!metaJson.url) return { fileName, driveFileUrl: '', fileSha256: '' };
+    if (!metaJson.url) return { fileName: fallbackName, driveFileId: '', driveFileUrl: '', fileSha256: '' };
 
+    const mimeType = metaJson.mime_type || 'application/octet-stream';
+    const shortName = shortCaregiverUploadName(studentName, fileName, mimeType);
     const fileRes = await fetch(metaJson.url, {
       headers: { Authorization: `Bearer ${env.WA_ACCESS_TOKEN}` }
     });
@@ -2055,13 +2083,15 @@ async function downloadMetaMediaToDrive(env, mediaId, formId, studentId, fileNam
     const gasRes = await callSignedGas(env, 'uploadCaregiverMedia', {
       formId,
       studentId,
-      fileName,
-      mimeType: metaJson.mime_type || 'application/octet-stream',
+      studentName,
+      fileName: shortName,
+      shortFileName: shortName,
+      mimeType,
       base64Data
     });
-    return gasRes.ok ? gasRes : { fileName, driveFileUrl: '', fileSha256: '' };
+    return gasRes.ok ? gasRes : { fileName: shortName, driveFileId: '', driveFileUrl: '', fileSha256: '' };
   } catch {
-    return { fileName, driveFileUrl: '', fileSha256: '' };
+    return { fileName: fallbackName, driveFileId: '', driveFileUrl: '', fileSha256: '' };
   }
 }
 
@@ -3413,18 +3443,31 @@ async function handleApi(request, env, ctx) {
       const publicUrl = `https://drive.google.com/file/d/${f.drive_file_id}/view?usp=sharing`;
       await env.DB.prepare('UPDATE forms SET drive_file_url = ?, updated_at = ? WHERE id = ?').bind(publicUrl, ts, f.id).run();
     }
+    const driveFileMap = new Map((gasRes.files || []).map((f) => [f.id, f]));
     const { results: mediaSessions } = await env.DB.prepare(
-      `SELECT id, answers_json FROM sessions WHERE answers_json LIKE '%driveFileId%'`
+      `SELECT s.id, s.answers_json, st.full_name AS student_name
+       FROM sessions s
+       LEFT JOIN students st ON st.id = s.student_id
+       WHERE s.answers_json LIKE '%driveFileUrl%' OR s.answers_json LIKE '%driveFileId%'`
     ).all();
     let sessionsUpdated = 0;
     for (const s of mediaSessions || []) {
       const ans = safeJsonParse(s.answers_json, {});
       let changed = false;
       for (const val of Object.values(ans)) {
-        if (val && typeof val === 'object' && val.driveFileId) {
-          const publicUrl = `https://drive.google.com/file/d/${val.driveFileId}/view?usp=sharing`;
-          if (val.driveFileUrl !== publicUrl) {
-            val.driveFileUrl = publicUrl;
+        if (!val || typeof val !== 'object') continue;
+        let fid = val.driveFileId || '';
+        if (!fid && val.driveFileUrl) {
+          const m = String(val.driveFileUrl).match(/\/d\/([^/?]+)/);
+          if (m) fid = m[1];
+        }
+        if (fid) {
+          const publicUrl = `https://drive.google.com/file/d/${fid}/view?usp=sharing`;
+          if (val.driveFileId !== fid) { val.driveFileId = fid; changed = true; }
+          if (val.driveFileUrl !== publicUrl) { val.driveFileUrl = publicUrl; changed = true; }
+          const driveMeta = driveFileMap.get(fid);
+          if (driveMeta && driveMeta.name && /^stu_[a-zA-Z0-9]+_\d+_upload_\d+/.test(String(val.label || ''))) {
+            val.label = driveMeta.name;
             changed = true;
           }
         }

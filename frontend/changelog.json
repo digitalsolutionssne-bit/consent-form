@@ -1,6 +1,18 @@
 {
-  "latestVersion": "2026.12.30-2",
+  "latestVersion": "2026.12.30-3",
   "releases": [
+    {
+      "version": "2026.12.30-3",
+      "date": "30 Dec 2026",
+      "headline": "Shorter, Cleaner Names for Caregiver File Uploads",
+      "intro": "Files sent by parents and caregivers via WhatsApp now get short, easy-to-read filenames.",
+      "items": [
+        {
+          "title": "Short & Clear Caregiver Upload Filenames",
+          "summary": "Photos and PDFs uploaded by caregivers through WhatsApp are now saved with short, tidy names (for example, AlexTan_a3f9.jpg instead of long ID strings), making them much easier to read in your dashboard and Google Drive."
+        }
+      ]
+    },
     {
       "version": "2026.12.30-2",
       "date": "30 Dec 2026",
