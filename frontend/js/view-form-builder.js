@@ -431,14 +431,20 @@ export async function renderFormBuilder(container, editFormId = null) {
       const cond = normalizeShowIf(q.showIf);
       const rules = cond?.rules || [];
       const matchMode = cond?.match || 'all';
-      const hasBranch = rules.length > 0 || q.showBranch;
       const ansCnt = answeredCountByQid[q.id] || 0;
 
-      const branchBadgeLabel = rules.length > 1
-        ? `${rules.length} · ${matchMode === 'any' ? 'ANY' : 'ALL'}`
-        : (rules.length === 1 ? '1' : '');
-
-      const rulesHtml = priorQs.length && hasBranch ? `
+      const rulesHtml = !priorQs.length
+        ? ''
+        : rules.length === 0
+          ? `
+            <div class="pt-0.5">
+              <button type="button" data-rule-add="${idx}"
+                class="px-3 py-1.5 rounded-lg border border-emerald-300 dark:border-emerald-800 bg-white dark:bg-neutral-950 hover:bg-emerald-50 dark:hover:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold inline-flex items-center gap-1 transition-colors">
+                ${icon('plus', 'w-3.5 h-3.5')} Add Condition
+              </button>
+            </div>
+          `
+          : `
         <div class="p-3 rounded-xl border border-emerald-200/70 dark:border-emerald-900/60 bg-emerald-50/40 dark:bg-emerald-950/20 space-y-2.5">
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <div class="flex flex-wrap items-center gap-1.5 font-bold text-slate-600 dark:text-neutral-300">
@@ -453,17 +459,13 @@ export async function renderFormBuilder(container, editFormId = null) {
                 <span>of these match:</span>
               ` : `<span>this condition matches:</span>`}
             </div>
-            ${rules.length > 0 ? `
-              <button type="button" data-q-cond-clear="${idx}" class="text-[10px] font-bold text-slate-400 hover:text-rose-500 underline">
-                Clear all
-              </button>
-            ` : ''}
+            <button type="button" data-q-cond-clear="${idx}" class="text-[10px] font-bold text-slate-400 hover:text-rose-500 underline">
+              Clear all
+            </button>
           </div>
 
           <div class="space-y-2">
-            ${rules.length === 0 ? `
-              <div class="text-[11px] text-slate-400 italic">Always shown. Tap "+ Add Condition" below to add a rule.</div>
-            ` : rules.map((rule, rIdx) => {
+            ${rules.map((rule, rIdx) => {
               const targetQ = priorQs.find((pq) => pq.id === rule.questionId) || priorQs[0];
               const targetOpts = targetQ && ['consent', 'buttons', 'list'].includes(targetQ.type) && Array.isArray(targetQ.options) && targetQ.options.length > 0
                 ? targetQ.options.map((o) => String(o.label || o))
@@ -518,7 +520,7 @@ export async function renderFormBuilder(container, editFormId = null) {
             </button>
           </div>
         </div>
-      ` : '';
+      `;
 
       return `
         <div class="p-3.5 rounded-xl border border-slate-200 dark:border-neutral-800 bg-slate-50/70 dark:bg-black/80 space-y-2.5 transition-all" data-q-card="${idx}" data-q-idx="${idx}">
@@ -543,13 +545,6 @@ export async function renderFormBuilder(container, editFormId = null) {
                 <option value="date" ${q.type === 'date' ? 'selected' : ''}>Date</option>
                 <option value="media" ${q.type === 'media' ? 'selected' : ''}>Upload</option>
               </select>
-              ${priorQs.length ? `
-                <button type="button" data-q-branch-toggle="${idx}" title="Conditional branching (${rules.length} condition${rules.length === 1 ? '' : 's'})" aria-label="Toggle conditional branching"
-                  class="px-2 py-1.5 rounded-lg inline-flex items-center gap-1 text-[10px] font-extrabold transition-colors ${rules.length > 0 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'text-slate-400 hover:bg-slate-200 dark:hover:bg-neutral-800'}">
-                  ${icon('branch', 'w-3.5 h-3.5')}
-                  ${branchBadgeLabel ? `<span>${branchBadgeLabel}</span>` : ''}
-                </button>
-              ` : ''}
               ${draft.questions.length > 1 ? `
                 <button type="button" data-q-del="${idx}" title="Remove question" aria-label="Remove question"
                   class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/50">

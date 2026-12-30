@@ -1,6 +1,18 @@
 {
-  "latestVersion": "2026.12.30-5",
+  "latestVersion": "2026.12.30-6",
   "releases": [
+    {
+      "version": "2026.12.30-6",
+      "date": "30 Dec 2026",
+      "headline": "Direct '+ Add Condition' Button on Every New Question",
+      "intro": "Adding conditions to questions is now even simpler and cleaner.",
+      "items": [
+        {
+          "title": "Immediate '+ Add Condition' Button (No Extra Toggle Icon)",
+          "summary": "Removed the two-arrow toggle icon from question headers. Instead, every question after Question 1 shows a clear '+ Add Condition' button right away from the moment it is created."
+        }
+      ]
+    },
     {
       "version": "2026.12.30-5",
       "date": "30 Dec 2026",
