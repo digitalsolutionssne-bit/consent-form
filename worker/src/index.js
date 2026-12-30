@@ -3413,7 +3413,36 @@ async function handleApi(request, env, ctx) {
       const publicUrl = `https://drive.google.com/file/d/${f.drive_file_id}/view?usp=sharing`;
       await env.DB.prepare('UPDATE forms SET drive_file_url = ?, updated_at = ? WHERE id = ?').bind(publicUrl, ts, f.id).run();
     }
-    return jsonResp({ ok: true, driveUpdated: gasRes.updatedCount || 0, formsUpdated: (formsWithFiles || []).length, files: gasRes.files || [] }, 200, request, env);
+    const { results: mediaSessions } = await env.DB.prepare(
+      `SELECT id, answers_json FROM sessions WHERE answers_json LIKE '%driveFileId%'`
+    ).all();
+    let sessionsUpdated = 0;
+    for (const s of mediaSessions || []) {
+      const ans = safeJsonParse(s.answers_json, {});
+      let changed = false;
+      for (const val of Object.values(ans)) {
+        if (val && typeof val === 'object' && val.driveFileId) {
+          const publicUrl = `https://drive.google.com/file/d/${val.driveFileId}/view?usp=sharing`;
+          if (val.driveFileUrl !== publicUrl) {
+            val.driveFileUrl = publicUrl;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        await env.DB.prepare('UPDATE sessions SET answers_json = ?, updated_at = ? WHERE id = ?')
+          .bind(JSON.stringify(ans), ts, s.id).run();
+        await syncSessionToOutbox(env, s.id);
+        sessionsUpdated++;
+      }
+    }
+    return jsonResp({
+      ok: true,
+      driveUpdated: gasRes.updatedCount || 0,
+      formsUpdated: (formsWithFiles || []).length,
+      sessionsUpdated,
+      files: gasRes.files || []
+    }, 200, request, env);
   }
 
   if (path === '/api/admin/users' && method === 'POST') {
