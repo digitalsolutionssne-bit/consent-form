@@ -312,7 +312,8 @@ async function getAllSettings(env) {
     google_client_id: map.google_client_id || env.GOOGLE_CLIENT_ID || '',
     gas_spreadsheet_url: map.gas_spreadsheet_url || '',
     gas_last_sync_at: map.gas_last_sync_at || '',
-    wa_configured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN)
+    wa_configured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN),
+    archive_password_set: Boolean(map.archive_delete_password_hash)
   };
 }
 
@@ -2727,8 +2728,8 @@ async function handleApi(request, env, ctx) {
   if (path === '/api/forms' && method === 'GET') {
     await enforceAutoCloseForms(env);
     const query = user.role === 'admin'
-      ? `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by ORDER BY f.updated_at DESC`
-      : `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by WHERE f.created_by = ? ORDER BY f.updated_at DESC`;
+      ? `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by WHERE f.status != 'archived' ORDER BY f.updated_at DESC`
+      : `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by WHERE f.created_by = ? AND f.status != 'archived' ORDER BY f.updated_at DESC`;
     const stmt = user.role === 'admin' ? env.DB.prepare(query) : env.DB.prepare(query).bind(user.id);
     const { results: forms } = await stmt.all();
     const shareMsgMap = await getAllFormShareMessages(env);
@@ -2746,6 +2747,10 @@ async function handleApi(request, env, ctx) {
     ).all();
     const statMap = Object.fromEntries((stats || []).map((s) => [s.form_id, s]));
 
+    const archivedCountRow = user.role === 'admin'
+      ? await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM forms WHERE status = 'archived'`).first()
+      : await env.DB.prepare(`SELECT COUNT(*) AS cnt FROM forms WHERE status = 'archived' AND created_by = ?`).bind(user.id).first();
+
     const enriched = (forms || []).map((f) => ({
       ...f,
       questions: safeJsonParse(f.questions_json, []),
@@ -2753,7 +2758,59 @@ async function handleApi(request, env, ctx) {
       share_message: shareMsgMap[f.id] || '',
       stats: statMap[f.id] || { total: 0, completed: 0, declined: 0, in_progress: 0, failed: 0, alerts: 0 }
     }));
-    return jsonResp({ ok: true, forms: enriched, defaultShareMessage: settings.default_share_message }, 200, request, env);
+    return jsonResp({
+      ok: true,
+      forms: enriched,
+      archivedCount: Number(archivedCountRow?.cnt || 0),
+      defaultShareMessage: settings.default_share_message
+    }, 200, request, env);
+  }
+
+  // List Archived Forms (Separate Archive Menu)
+  if (path === '/api/forms/archived' && method === 'GET') {
+    const query = user.role === 'admin'
+      ? `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by WHERE f.status = 'archived' ORDER BY f.updated_at DESC`
+      : `SELECT f.*, u.name AS creator_name FROM forms f LEFT JOIN users u ON u.id = f.created_by WHERE f.created_by = ? AND f.status = 'archived' ORDER BY f.updated_at DESC`;
+    const stmt = user.role === 'admin' ? env.DB.prepare(query) : env.DB.prepare(query).bind(user.id);
+    const { results: forms } = await stmt.all();
+
+    const { results: stats } = await env.DB.prepare(
+      `SELECT form_id,
+              COUNT(*) AS total,
+              SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
+              SUM(CASE WHEN status = 'declined' THEN 1 ELSE 0 END) AS declined,
+              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+              SUM(CASE WHEN has_alert_flag = 1 THEN 1 ELSE 0 END) AS alerts
+       FROM sessions GROUP BY form_id`
+    ).all();
+    const statMap = Object.fromEntries((stats || []).map((s) => [s.form_id, s]));
+
+    const { results: metaRows } = await env.DB.prepare(
+      `SELECT key, value FROM settings WHERE key LIKE 'form_archive_meta:%'`
+    ).all();
+    const metaMap = {};
+    for (const r of metaRows || []) {
+      metaMap[r.key.slice('form_archive_meta:'.length)] = safeJsonParse(r.value, {});
+    }
+
+    const pwHash = await getSetting(env, 'archive_delete_password_hash', '');
+    const enriched = (forms || []).map((f) => {
+      const m = metaMap[f.id] || {};
+      return {
+        ...f,
+        questions: safeJsonParse(f.questions_json, []),
+        target_config: parseTargetConfig(f.target_summary),
+        archived_at: m.archived_at || f.updated_at,
+        archived_by: m.archived_by || '',
+        prev_status: m.prev_status || 'closed',
+        stats: statMap[f.id] || { total: 0, completed: 0, declined: 0, failed: 0, alerts: 0 }
+      };
+    });
+    return jsonResp({
+      ok: true,
+      forms: enriched,
+      archivePasswordSet: Boolean(pwHash)
+    }, 200, request, env);
   }
 
   if (path === '/api/forms/upload-reference' && method === 'POST') {
@@ -2927,6 +2984,138 @@ async function handleApi(request, env, ctx) {
     }
     await setSetting(env, `form_share_msg:${formId}`, msg);
     return jsonResp({ ok: true, id: formId, message: msg, savedAt: nowSec() }, 200, request, env);
+  }
+
+  // Soft-Delete (Move Form to Archive)
+  const archiveMatch = path.match(/^\/api\/forms\/([^/]+)\/archive$/);
+  if (archiveMatch && method === 'POST') {
+    const formId = decodeURIComponent(archiveMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+    if (form.status === 'archived') {
+      return jsonResp({ ok: true, id: formId, status: 'archived' }, 200, request, env);
+    }
+    const ts = nowSec();
+    const prevStatus = ['draft', 'active', 'closed'].includes(form.status) ? form.status : 'closed';
+    await setSetting(env, `form_archive_meta:${formId}`, JSON.stringify({
+      prev_status: prevStatus,
+      archived_at: ts,
+      archived_by: user.name || user.email
+    }));
+    await env.DB.prepare(`UPDATE forms SET status = 'archived', updated_at = ? WHERE id = ?`).bind(ts, formId).run();
+    await recordAuditEvent(env, {
+      form_id: formId,
+      action: 'FORM_ARCHIVED',
+      value_text: `By ${user.email}: "${form.title}" (was ${prevStatus})`
+    });
+    const questions = safeJsonParse(form.questions_json, []);
+    await enqueueOutbox(env, 'Forms', 'upsert', formId, {
+      form_id: formId,
+      short_code: form.short_code,
+      title: form.title,
+      sender_label: form.sender_label,
+      created_by: user.email,
+      deadline_utc: isoFromSec(form.deadline_at),
+      dual_caregiver_mode: 'either',
+      dispatch_mode: form.dispatch_mode || 'caregiver_link',
+      drive_file_name: form.drive_file_name || '',
+      drive_file_url: form.drive_file_url || '',
+      file_sha256: form.file_sha256 || '',
+      wa_media_id: form.wa_media_id || '',
+      status: 'archived',
+      question_count: questions.length,
+      updated_utc: new Date().toISOString()
+    });
+    return jsonResp({ ok: true, id: formId, status: 'archived', prevStatus }, 200, request, env);
+  }
+
+  // Restore Archived Form back to Main Forms List
+  const restoreMatch = path.match(/^\/api\/forms\/([^/]+)\/restore$/);
+  if (restoreMatch && method === 'POST') {
+    const formId = decodeURIComponent(restoreMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (user.role !== 'admin' && form.created_by !== user.id) {
+      return jsonResp({ ok: false, error: 'Forbidden' }, 403, request, env);
+    }
+    const ts = nowSec();
+    const metaRaw = await getSetting(env, `form_archive_meta:${formId}`, '');
+    const meta = safeJsonParse(metaRaw, {});
+    let restoredStatus = ['draft', 'active', 'closed'].includes(meta.prev_status) ? meta.prev_status : 'closed';
+    if (restoredStatus === 'active' && form.deadline_at && Number(form.deadline_at) <= ts) {
+      restoredStatus = 'closed';
+    }
+    await env.DB.prepare(`UPDATE forms SET status = ?, updated_at = ? WHERE id = ?`).bind(restoredStatus, ts, formId).run();
+    await deleteSetting(env, `form_archive_meta:${formId}`);
+    await recordAuditEvent(env, {
+      form_id: formId,
+      action: 'FORM_RESTORED',
+      value_text: `By ${user.email}: "${form.title}" (restored as ${restoredStatus})`
+    });
+    const questions = safeJsonParse(form.questions_json, []);
+    await enqueueOutbox(env, 'Forms', 'upsert', formId, {
+      form_id: formId,
+      short_code: form.short_code,
+      title: form.title,
+      sender_label: form.sender_label,
+      created_by: user.email,
+      deadline_utc: isoFromSec(form.deadline_at),
+      dual_caregiver_mode: 'either',
+      dispatch_mode: form.dispatch_mode || 'caregiver_link',
+      drive_file_name: form.drive_file_name || '',
+      drive_file_url: form.drive_file_url || '',
+      file_sha256: form.file_sha256 || '',
+      wa_media_id: form.wa_media_id || '',
+      status: restoredStatus,
+      question_count: questions.length,
+      updated_utc: new Date().toISOString()
+    });
+    return jsonResp({ ok: true, id: formId, status: restoredStatus }, 200, request, env);
+  }
+
+  // Permanently Delete an Archived Form (ADMIN ONLY + Separate Archive Password Required)
+  const permDelMatch = path.match(/^\/api\/forms\/([^/]+)\/permanent-delete$/);
+  if (permDelMatch && method === 'POST') {
+    if (user.role !== 'admin') {
+      return jsonResp({ ok: false, error: 'Only an Admin can permanently delete archived forms.' }, 403, request, env);
+    }
+    const formId = decodeURIComponent(permDelMatch[1]);
+    const form = await env.DB.prepare('SELECT * FROM forms WHERE id = ?').bind(formId).first();
+    if (!form) return jsonResp({ ok: false, error: 'Form not found' }, 404, request, env);
+    if (form.status !== 'archived') {
+      return jsonResp({ ok: false, error: 'Only forms in the Archive can be permanently deleted.' }, 409, request, env);
+    }
+    const pwHash = await getSetting(env, 'archive_delete_password_hash', '');
+    if (!pwHash) {
+      return jsonResp({ ok: false, error: 'Permanent Delete Password is not set yet. Configure it under Settings first.' }, 400, request, env);
+    }
+    const body = await request.json().catch(() => ({}));
+    const supplied = String(body.password || body.archive_password || '');
+    if (!supplied || !(await verifyPassword(supplied, pwHash))) {
+      await recordAuditEvent(env, {
+        form_id: formId,
+        action: 'FORM_PERMANENT_DELETE_DENIED',
+        value_text: `By ${user.email}: invalid archive password for "${form.title}"`
+      });
+      return jsonResp({ ok: false, error: 'Incorrect Permanent Delete Password.' }, 403, request, env);
+    }
+
+    await recordAuditEvent(env, {
+      form_id: formId,
+      action: 'FORM_PERMANENTLY_DELETED',
+      value_text: `By ${user.email}: permanently deleted "${form.title}" (${form.short_code})`
+    });
+    await env.DB.prepare('DELETE FROM dispatch_queue WHERE form_id = ?').bind(formId).run();
+    await env.DB.prepare('DELETE FROM sessions WHERE form_id = ?').bind(formId).run();
+    await env.DB.prepare('DELETE FROM forms WHERE id = ?').bind(formId).run();
+    await deleteSetting(env, `form_archive_meta:${formId}`);
+    await deleteSetting(env, `form_share_msg:${formId}`);
+    await enqueueOutbox(env, 'Forms', 'delete', formId, { form_id: formId, status: 'deleted' });
+
+    return jsonResp({ ok: true, id: formId, deleted: true }, 200, request, env);
   }
 
   // Send Form in 1 Click (Supports Levels, Classes, Groups, Students + Exclusions)
@@ -3429,6 +3618,30 @@ async function handleApi(request, env, ctx) {
       if (body[k] !== undefined) await setSetting(env, k, body[k]);
     }
     return jsonResp({ ok: true, settings: await getAllSettings(env) }, 200, request, env);
+  }
+
+  if (path === '/api/admin/archive-password' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    const body = await request.json().catch(() => ({}));
+    const newPw = String(body.new_password || '');
+    const currentPw = String(body.current_password || '');
+    if (newPw.length < 6) {
+      return jsonResp({ ok: false, error: 'Permanent Delete Password must be at least 6 characters.' }, 400, request, env);
+    }
+    const existingHash = await getSetting(env, 'archive_delete_password_hash', '');
+    if (existingHash && currentPw) {
+      const okCur = await verifyPassword(currentPw, existingHash);
+      if (!okCur) return jsonResp({ ok: false, error: 'Current Permanent Delete Password is incorrect.' }, 403, request, env);
+    } else if (existingHash && !currentPw) {
+      return jsonResp({ ok: false, error: 'Enter the current Permanent Delete Password to change it.' }, 400, request, env);
+    }
+    const nextHash = await hashPassword(newPw);
+    await setSetting(env, 'archive_delete_password_hash', nextHash);
+    await recordAuditEvent(env, {
+      action: existingHash ? 'ARCHIVE_PASSWORD_CHANGED' : 'ARCHIVE_PASSWORD_SET',
+      value_text: `By ${user.email}`
+    });
+    return jsonResp({ ok: true, archive_password_set: true }, 200, request, env);
   }
 
   if (path === '/api/admin/fix-file-permissions' && method === 'POST') {

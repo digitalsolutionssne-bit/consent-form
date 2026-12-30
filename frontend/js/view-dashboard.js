@@ -260,6 +260,11 @@ export async function renderDashboardList(container) {
               ${icon('chart', 'w-4 h-4')}
               <span>Dashboard</span>
             </a>
+            <button type="button" data-quick-archive="${escapeHtml(f.id)}" data-form-title="${escapeHtml(f.title)}"
+              title="Move Form to Archive" aria-label="Delete form (move to archive)"
+              class="p-2 rounded-xl border border-slate-200 dark:border-neutral-700 text-slate-500 dark:text-neutral-400 hover:border-rose-300 dark:hover:border-rose-800 hover:bg-rose-50 dark:hover:bg-rose-950/40 hover:text-rose-600 dark:hover:text-rose-400 text-xs font-bold inline-flex items-center transition-colors">
+              ${icon('trash', 'w-4 h-4')}
+            </button>
           </div>
         </div>
       </div>
@@ -461,6 +466,28 @@ export async function renderDashboardList(container) {
 
     listEl.querySelectorAll('[data-quick-send]').forEach((btn) => {
       btn.addEventListener('click', () => openSendFormModal(btn.getAttribute('data-quick-send'), () => silentRefreshList({ force: true })));
+    });
+
+    listEl.querySelectorAll('[data-quick-archive]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fid = btn.getAttribute('data-quick-archive');
+        const fTitle = btn.getAttribute('data-form-title') || 'this form';
+        const ok = await customConfirm(
+          'Move Form to Archive?',
+          `Move "${fTitle}" to the Archive?\n\nThe form will be hidden from the main list and closed to caregivers, but all responses remain safe. You can restore it anytime from the Archive menu.`,
+          'Move to Archive',
+          true
+        );
+        if (!ok) return;
+        const r = await apiRequest(`/api/forms/${encodeURIComponent(fid)}/archive`, { method: 'POST' });
+        if (r.ok) {
+          LiveSync.emit('forms', { formId: fid });
+          showToast('Moved to Archive.', 'info', 3500);
+          await silentRefreshList({ force: true });
+        } else {
+          showToast(r.error || 'Could not archive form', 'error');
+        }
+      });
     });
 
     listEl.querySelectorAll('[data-quick-toggle-status]').forEach((btn) => {
@@ -944,6 +971,26 @@ export async function renderFormAnalytics(container, formId) {
         <button id="btn-export-pdf" type="button" title="Generate Audit PDF in Google Drive" aria-label="Audit PDF"
           class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-neutral-950 hover:bg-slate-100 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
           ${icon('pdf', 'w-4 h-4')} <span>Audit PDF</span>
+        </button>
+        ${form.status !== 'archived' ? `
+          <button id="btn-archive-form" type="button" title="Move Form to Archive" aria-label="Delete form"
+            class="px-3 py-2 rounded-xl border border-rose-200 dark:border-rose-900/70 bg-white dark:bg-neutral-950 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5">
+            ${icon('trash', 'w-4 h-4')} <span>Delete</span>
+          </button>
+        ` : ''}
+      </div>
+    </div>
+
+    <!-- Archived Form Banner -->
+    <div id="form-archived-banner" class="mb-5 p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900/70 text-amber-900 dark:text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2.5 ${form.status === 'archived' ? '' : 'hidden'}">
+      <div class="flex items-start gap-2">
+        ${icon('archive', 'w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400')}
+        <span class="leading-relaxed"><strong>Archived Form:</strong> This form is currently in the Archive and hidden from the main list. Restore it to resume editing or collecting responses.</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <a href="#/archive" class="px-3 py-1.5 rounded-xl border border-amber-300 dark:border-amber-800 text-xs font-bold">Back to Archive</a>
+        <button type="button" id="btn-banner-restore" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          ${icon('restore', 'w-3.5 h-3.5')} Restore
         </button>
       </div>
     </div>
@@ -1457,11 +1504,15 @@ export async function renderFormAnalytics(container, formId) {
 
   function renderStatusControls() {
     const isClosed = form.status === 'closed';
+    const isArchived = form.status === 'archived';
     const badgeEl = document.getElementById('analytics-status-badge');
     if (badgeEl) badgeEl.innerHTML = statusBadge(form.status);
 
     const bannerEl = document.getElementById('form-closed-banner');
     if (bannerEl) bannerEl.classList.toggle('hidden', !isClosed);
+
+    const archBannerEl = document.getElementById('form-archived-banner');
+    if (archBannerEl) archBannerEl.classList.toggle('hidden', !isArchived);
 
     const dlEl = document.getElementById('analytics-deadline-text');
     if (dlEl) {
@@ -1475,18 +1526,18 @@ export async function renderFormAnalytics(container, formId) {
 
     const sendBtn = document.getElementById('btn-send-more');
     if (sendBtn) {
-      sendBtn.disabled = isClosed;
-      sendBtn.title = isClosed ? 'Reopen form to send' : '1-Click Send';
+      sendBtn.disabled = isClosed || isArchived;
+      sendBtn.title = isArchived ? 'Restore form to send' : (isClosed ? 'Reopen form to send' : '1-Click Send');
     }
     const remindBtn = document.getElementById('btn-remind-non');
     if (remindBtn) {
-      remindBtn.disabled = isClosed;
-      remindBtn.title = isClosed ? 'Reopen form to remind' : 'Remind Non-Responders';
+      remindBtn.disabled = isClosed || isArchived;
+      remindBtn.title = isArchived ? 'Restore form to remind' : (isClosed ? 'Reopen form to remind' : 'Remind Non-Responders');
     }
 
     const slot = document.getElementById('status-toggle-slot');
     if (slot) {
-      if (form.status === 'draft') {
+      if (form.status === 'draft' || isArchived) {
         slot.innerHTML = '';
       } else {
         slot.innerHTML = `
@@ -1580,6 +1631,35 @@ export async function renderFormAnalytics(container, formId) {
   AppState.silentRefresh = silentRefreshAnalytics;
 
   document.getElementById('btn-banner-reopen')?.addEventListener('click', toggleFormOpenClosed);
+
+  document.getElementById('btn-archive-form')?.addEventListener('click', async () => {
+    const ok = await customConfirm(
+      'Move Form to Archive?',
+      `Move "${form.title}" to the Archive?\n\nIt will be hidden from the main list and closed to caregivers, while keeping all collected responses safe. You can restore it anytime from the Archive menu.`,
+      'Move to Archive',
+      true
+    );
+    if (!ok) return;
+    const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/archive`, { method: 'POST' });
+    if (r.ok) {
+      LiveSync.emit('forms', { formId });
+      showToast('Moved to Archive.', 'info', 3500);
+      window.location.hash = '#/archive';
+    } else {
+      showToast(r.error || 'Could not archive form', 'error');
+    }
+  });
+
+  document.getElementById('btn-banner-restore')?.addEventListener('click', async () => {
+    const r = await apiRequest(`/api/forms/${encodeURIComponent(formId)}/restore`, { method: 'POST' });
+    if (r.ok) {
+      LiveSync.emit('forms', { formId });
+      showToast(`Form restored (${r.status}).`, 'success');
+      await silentRefreshAnalytics({ force: true });
+    } else {
+      showToast(r.error || 'Could not restore form', 'error');
+    }
+  });
 
   document.getElementById('btn-customize-dash')?.addEventListener('click', () => {
     customizeMode = !customizeMode;
@@ -1683,4 +1763,266 @@ export async function renderFormAnalytics(container, formId) {
       onMessageSaved: (m) => { form.share_message = m; }
     });
   });
+}
+
+// =========================================================
+// SEPARATE ARCHIVE VIEW (#/archive) — Restore & Admin-Only Permanent Delete
+// =========================================================
+
+export async function renderArchiveView(container) {
+  const isAdmin = AppState.user?.role === 'admin';
+  let archivedForms = [];
+  let archivePasswordSet = false;
+  let searchQuery = '';
+
+  container.innerHTML = `
+    <div class="mb-5 flex flex-wrap items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2.5">
+        <h1 class="text-lg sm:text-xl font-extrabold tracking-tight">Archive</h1>
+        <span id="archive-count-pill" class="px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-neutral-900 text-xs font-bold text-slate-600 dark:text-neutral-300">0</span>
+      </div>
+      <a href="#/dashboard" class="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-neutral-800 bg-white dark:bg-neutral-950 hover:bg-slate-50 dark:hover:bg-neutral-800 text-xs font-bold inline-flex items-center gap-1.5">
+        ${icon('back', 'w-4 h-4')} <span>Back to Forms</span>
+      </a>
+    </div>
+
+    <div class="mb-5 p-3.5 sm:p-4 rounded-2xl bg-slate-100/80 dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+      <div class="flex items-start gap-2.5 text-slate-600 dark:text-neutral-300">
+        <span class="mt-0.5 text-amber-500 shrink-0">${icon('archive', 'w-4 h-4')}</span>
+        <span class="leading-relaxed">
+          Deleted forms are stored safely here and can be <strong>restored</strong> anytime.${isAdmin ? ' Only an <strong>Admin</strong> with the separate Permanent Delete Password can erase a form permanently.' : ' Only a School Admin can permanently delete archived forms.'}
+        </span>
+      </div>
+      <div class="relative sm:w-60 shrink-0">
+        <span class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">${icon('search', 'w-3.5 h-3.5')}</span>
+        <input id="archive-search" type="search" placeholder="Search archive..." aria-label="Search archived forms"
+          class="w-full pl-8 pr-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-white dark:bg-black text-xs focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+      </div>
+    </div>
+
+    <div id="archive-list" class="space-y-3">
+      <div class="p-8 text-center text-xs text-slate-400">Loading...</div>
+    </div>
+  `;
+
+  function openPermanentDeleteModal(formObj) {
+    if (!isAdmin) return;
+    if (!archivePasswordSet) {
+      openCustomModal({
+        id: 'archivePwNeededModal',
+        title: 'Set Permanent Delete Password First',
+        maxWidth: 'max-w-md',
+        bodyHtml: `
+          <div class="space-y-3 text-xs text-slate-600 dark:text-neutral-300 leading-relaxed">
+            <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <span class="mt-0.5 shrink-0">${icon('key', 'w-4 h-4')}</span>
+              <span>For extra safety, permanently deleting an archived form requires a separate <strong>Admin Permanent Delete Password</strong>.</span>
+            </div>
+            <p>Set this password once under <strong>Settings → Archive Permanent Delete Password</strong>, then return here to delete permanently.</p>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-semibold">Cancel</button>
+          <a href="#/settings" data-close-modal class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+            ${icon('key', 'w-3.5 h-3.5')} Go to Settings
+          </a>
+        `
+      });
+      return;
+    }
+
+    openCustomModal({
+      id: 'permanentDeleteModal',
+      title: 'Permanently Delete Form?',
+      maxWidth: 'max-w-md',
+      bodyHtml: `
+        <div class="space-y-3.5 text-xs">
+          <div class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 space-y-1">
+            <div class="font-extrabold flex items-center gap-1.5">${icon('alert', 'w-4 h-4')} This cannot be undone</div>
+            <p class="leading-relaxed">Permanently deleting <strong>"${escapeHtml(formObj.title)}"</strong> (${escapeHtml(formObj.short_code)}) will erase the form and all ${Number(formObj.stats?.total || 0)} caregiver response record(s) from the platform.</p>
+          </div>
+          <div>
+            <label for="perm-del-pw" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">Admin Permanent Delete Password *</label>
+            <input id="perm-del-pw" type="password" autocomplete="off" placeholder="Enter permanent delete password"
+              class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs focus:outline-none focus:ring-2 focus:ring-rose-500" />
+          </div>
+          <div id="perm-del-err" class="hidden p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold"></div>
+        </div>
+      `,
+      footerHtml: `
+        <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-semibold">Cancel</button>
+        <button type="button" id="btn-confirm-perm-del" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+          ${icon('trash', 'w-3.5 h-3.5')} Delete Permanently
+        </button>
+      `,
+      onMount: (overlay, close) => {
+        const pwInput = overlay.querySelector('#perm-del-pw');
+        const errEl = overlay.querySelector('#perm-del-err');
+        const btn = overlay.querySelector('#btn-confirm-perm-del');
+        setTimeout(() => pwInput?.focus(), 30);
+
+        async function runDelete() {
+          const password = pwInput?.value || '';
+          if (!password) {
+            errEl.textContent = 'Please enter the Permanent Delete Password.';
+            errEl.classList.remove('hidden');
+            return;
+          }
+          errEl.classList.add('hidden');
+          btn.disabled = true;
+          btn.textContent = 'Deleting...';
+          const r = await apiRequest(`/api/forms/${encodeURIComponent(formObj.id)}/permanent-delete`, {
+            method: 'POST',
+            body: { password }
+          });
+          if (r.ok) {
+            close();
+            LiveSync.emit('forms', { formId: formObj.id });
+            showToast(`"${formObj.title}" permanently deleted.`, 'warning', 4000);
+            await loadArchived();
+          } else {
+            btn.disabled = false;
+            btn.innerHTML = `${icon('trash', 'w-3.5 h-3.5')} Delete Permanently`;
+            errEl.textContent = r.error || 'Could not delete form.';
+            errEl.classList.remove('hidden');
+          }
+        }
+
+        btn?.addEventListener('click', runDelete);
+        pwInput?.addEventListener('keydown', (e) => { if (e.key === 'Enter') runDelete(); });
+      }
+    });
+  }
+
+  function paintArchived() {
+    const countEl = document.getElementById('archive-count-pill');
+    if (countEl) countEl.textContent = String(archivedForms.length);
+
+    const listEl = document.getElementById('archive-list');
+    if (!listEl) return;
+
+    const q = searchQuery.trim().toLowerCase();
+    const filtered = archivedForms.filter((f) => {
+      if (!q) return true;
+      return `${f.title} ${f.short_code} ${f.sender_label} ${f.archived_by || ''}`.toLowerCase().includes(q);
+    });
+
+    if (!filtered.length) {
+      listEl.innerHTML = `
+        <div class="p-10 rounded-2xl bg-white dark:bg-neutral-950 border border-dashed border-slate-300 dark:border-neutral-700 text-center space-y-2.5">
+          <div class="w-12 h-12 mx-auto rounded-2xl bg-slate-100 dark:bg-neutral-900 text-slate-400 flex items-center justify-center">${icon('archive', 'w-6 h-6')}</div>
+          <div class="text-sm font-bold text-slate-600 dark:text-neutral-300">${archivedForms.length ? 'No matching archived forms' : 'Archive is empty'}</div>
+          <div class="text-xs text-slate-400">${archivedForms.length ? 'Try a different search keyword.' : 'Deleted forms will appear here so you can restore them anytime.'}</div>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((f) => {
+      const s = f.stats || {};
+      const total = Number(s.total || 0);
+      const done = Number(s.completed || 0) + Number(s.declined || 0);
+      const viewFileUrl = getPublicViewUrl(f);
+      const archivedStr = formatDateTime(Number(f.archived_at || f.updated_at));
+      const prevLabel = f.prev_status === 'active' ? 'Open' : (f.prev_status === 'draft' ? 'Draft' : 'Closed');
+
+      return `
+        <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800">
+          <div class="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div class="min-w-0 flex-1 space-y-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <a href="#/forms/${encodeURIComponent(f.id)}" class="text-sm sm:text-base font-extrabold hover:text-emerald-600 dark:hover:text-emerald-400 leading-snug break-words">${escapeHtml(f.title)}</a>
+                ${statusBadge('archived')}
+                <span class="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-neutral-900 text-slate-500 dark:text-neutral-400 text-[10px] font-bold">Was ${prevLabel}</span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-neutral-400">
+                <span class="font-medium break-words">${escapeHtml(f.sender_label)}</span>
+                <span class="text-slate-300 dark:text-neutral-700">·</span>
+                <span>${(f.questions || []).length} Questions</span>
+                <span class="text-slate-300 dark:text-neutral-700">·</span>
+                <span class="font-mono text-[11px]">${escapeHtml(f.short_code)}</span>
+                <span class="text-slate-300 dark:text-neutral-700">·</span>
+                <span>${done}/${total} responses</span>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                <span>Archived ${escapeHtml(archivedStr)}${f.archived_by ? ' by ' + escapeHtml(f.archived_by) : ''}</span>
+                ${viewFileUrl ? `
+                  <a href="${escapeHtml(viewFileUrl)}" target="_blank" rel="noopener"
+                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-teal-50 dark:bg-teal-950/60 border border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 font-bold">
+                    ${icon('pdf', 'w-3 h-3')} <span class="break-all">View File</span> ${icon('ext', 'w-3 h-3')}
+                  </a>
+                ` : ''}
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+              <button type="button" data-restore-form="${escapeHtml(f.id)}" data-form-title="${escapeHtml(f.title)}"
+                class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+                ${icon('restore', 'w-4 h-4')} <span>Restore</span>
+              </button>
+              <a href="#/forms/${encodeURIComponent(f.id)}"
+                class="px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 hover:bg-slate-100 dark:hover:bg-neutral-800 text-slate-700 dark:text-neutral-200 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+                ${icon('chart', 'w-4 h-4')} <span>View</span>
+              </a>
+              ${isAdmin ? `
+                <button type="button" data-perm-delete-form="${escapeHtml(f.id)}"
+                  class="px-3 py-2 rounded-xl border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 hover:bg-rose-100 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors">
+                  ${icon('trash', 'w-4 h-4')} <span>Delete Forever</span>
+                </button>
+              ` : ''}
+            </div>
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-restore-form]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const fid = btn.getAttribute('data-restore-form');
+        const fTitle = btn.getAttribute('data-form-title') || 'this form';
+        const ok = await customConfirm(
+          'Restore Form?',
+          `Restore "${fTitle}" back to your main Forms list?`,
+          'Restore Form'
+        );
+        if (!ok) return;
+        const r = await apiRequest(`/api/forms/${encodeURIComponent(fid)}/restore`, { method: 'POST' });
+        if (r.ok) {
+          LiveSync.emit('forms', { formId: fid });
+          showToast(`Restored "${fTitle}".`, 'success');
+          await loadArchived();
+        } else {
+          showToast(r.error || 'Could not restore form', 'error');
+        }
+      });
+    });
+
+    listEl.querySelectorAll('[data-perm-delete-form]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const fObj = archivedForms.find((x) => x.id === btn.getAttribute('data-perm-delete-form'));
+        if (fObj) openPermanentDeleteModal(fObj);
+      });
+    });
+  }
+
+  async function loadArchived() {
+    const res = await apiRequest('/api/forms/archived');
+    if (!res.ok) {
+      document.getElementById('archive-list').innerHTML =
+        `<div class="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 text-xs font-semibold">${escapeHtml(res.error || 'Could not load archive')}</div>`;
+      return;
+    }
+    archivedForms = res.forms || [];
+    archivePasswordSet = Boolean(res.archivePasswordSet);
+    paintArchived();
+  }
+
+  document.getElementById('archive-search')?.addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    paintArchived();
+  });
+
+  await loadArchived();
 }

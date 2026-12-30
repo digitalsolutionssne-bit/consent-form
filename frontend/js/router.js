@@ -2,7 +2,7 @@
 
 import { AppState } from './state.js';
 import { renderLoginView } from './auth.js';
-import { renderDashboardList, renderFormAnalytics } from './view-dashboard.js';
+import { renderArchiveView, renderDashboardList, renderFormAnalytics } from './view-dashboard.js';
 import { renderFormBuilder } from './view-form-builder.js';
 import { renderDirectoryView } from './view-directory.js';
 import { renderSettingsView } from './view-settings.js';
@@ -117,6 +117,14 @@ export async function routeNow() {
     AppState.activeView = 'directory';
     LiveSync.setView('directory');
     await renderDirectoryView(container);
+    return;
+  }
+
+  if (path === '/archive') {
+    updateNavChrome('archive');
+    AppState.activeView = 'archive';
+    LiveSync.setView('archive');
+    await renderArchiveView(container);
     return;
   }
 

@@ -1,6 +1,23 @@
 {
-  "latestVersion": "2026.12.30-3",
+  "latestVersion": "2026.12.30-4",
   "releases": [
+    {
+      "version": "2026.12.30-4",
+      "date": "30 Dec 2026",
+      "headline": "Safe Form Deletion, Archive Menu & Admin Permanent Delete",
+      "intro": "You can now tidy up your Forms list safely without worrying about losing responses by mistake.",
+      "items": [
+        {
+          "title": "Delete Forms Safely to a Separate Archive Menu",
+          "summary": "Tapping the Delete icon on any form moves it into the new Archive menu instead of erasing it immediately. Archived forms can be restored back to your main Forms list anytime with one click. To permanently erase a form from the Archive, an Admin must enter a separate Permanent Delete Password set under Settings.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-30-archive-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-30-archive-mobile.mp4",
+            "caption": "Archiving a form, restoring from the Archive menu, and setting the Admin Permanent Delete Password"
+          }
+        }
+      ]
+    },
     {
       "version": "2026.12.30-3",
       "date": "30 Dec 2026",

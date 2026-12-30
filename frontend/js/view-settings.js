@@ -254,6 +254,38 @@ export async function renderSettingsView(container) {
             ` : ''}
           </div>
         </div>
+
+        ${isAdmin ? `
+          <!-- Admin-Only Archive Permanent Delete Password -->
+          <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-rose-200/70 dark:border-rose-900/60 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-extrabold uppercase tracking-wider text-rose-600 dark:text-rose-400 inline-flex items-center gap-1.5">
+                ${icon('key', 'w-3.5 h-3.5')} Archive Permanent Delete Password
+              </span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${settings.archive_password_set ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">
+                ${settings.archive_password_set ? '● Password Set' : '○ Not Set Yet'}
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-neutral-400 leading-relaxed">
+              Separate admin-only password required before an archived form can be permanently deleted. Teachers cannot view or use this password.
+            </p>
+            <form id="archive-pw-form" class="space-y-2.5">
+              ${settings.archive_password_set ? `
+                <input id="arch-pw-current" type="password" autocomplete="off" placeholder="Current permanent delete password *"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+              ` : ''}
+              <input id="arch-pw-new" type="password" autocomplete="new-password" placeholder="${settings.archive_password_set ? 'New permanent delete password (min 6 chars) *' : 'Set permanent delete password (min 6 chars) *'}"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+              <input id="arch-pw-confirm" type="password" autocomplete="new-password" placeholder="Confirm permanent delete password *"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+              <div class="flex justify-end pt-0.5">
+                <button id="btn-save-archive-pw" type="submit" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5">
+                  ${icon('key', 'w-3.5 h-3.5')} ${settings.archive_password_set ? 'Update Password' : 'Set Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        ` : ''}
       </div>
     </div>
   `;
@@ -292,6 +324,28 @@ export async function renderSettingsView(container) {
 
   document.getElementById('btn-open-changelog-settings')?.addEventListener('click', () => {
     openChangelogModal({ force: true });
+  });
+
+  document.getElementById('archive-pw-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const cur = document.getElementById('arch-pw-current')?.value || '';
+    const next = document.getElementById('arch-pw-new')?.value || '';
+    const conf = document.getElementById('arch-pw-confirm')?.value || '';
+    if (next.length < 6) { showToast('Password must be at least 6 characters.', 'warning'); return; }
+    if (next !== conf) { showToast('Passwords do not match.', 'warning'); return; }
+    const btn = document.getElementById('btn-save-archive-pw');
+    btn.disabled = true;
+    const r = await apiRequest('/api/admin/archive-password', {
+      method: 'POST',
+      body: { current_password: cur, new_password: next }
+    });
+    btn.disabled = false;
+    if (r.ok) {
+      showToast('Archive Permanent Delete Password saved.', 'success');
+      renderSettingsView(container);
+    } else {
+      showToast(r.error || 'Could not save password', 'error');
+    }
   });
 
   document.getElementById('btn-copy-webhook')?.addEventListener('click', async () => {
