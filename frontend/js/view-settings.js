@@ -256,7 +256,7 @@ export async function renderSettingsView(container) {
         </div>
 
         ${isAdmin ? `
-          <!-- Unified App Password (Sign-In, Archive Permanent Delete & Password Changes) -->
+          <!-- 1. General App Password (for everyday Sign-In; authorised by System Admin Password) -->
           <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <span class="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-neutral-300 inline-flex items-center gap-1.5">
@@ -267,22 +267,61 @@ export async function renderSettingsView(container) {
               </span>
             </div>
             <p class="text-[11px] text-slate-500 dark:text-neutral-400 leading-relaxed">
-              This single password is used to <strong>sign in to the app</strong>, <strong>permanently delete forms from the Archive</strong>, and <strong>change the app password</strong>.
+              Password used by staff to <strong>sign in to the app</strong> (password-only login). Changing it requires the <strong>System Admin Password</strong>.
             </p>
+            ${!(settings.system_admin_password_set ?? settings.archive_password_set) ? `
+              <div class="p-2.5 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[11px] font-semibold">
+                Set a <strong>System Admin Password</strong> in the card below first to authorise changing the App Password.
+              </div>
+            ` : ''}
             <form id="app-pw-form" class="space-y-2.5">
-              <input id="app-pw-current" type="password" required autocomplete="current-password" placeholder="Current app password *"
-                aria-label="Current app password"
+              <input id="app-pw-sysadmin" type="password" required autocomplete="off" placeholder="System Admin Password (to authorise) *"
+                aria-label="System Admin Password to authorise"
                 class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
-              <input id="app-pw-new" type="password" required autocomplete="new-password" placeholder="New app password (min 6 chars) *"
-                aria-label="New app password"
+              <input id="app-pw-new" type="password" required autocomplete="new-password" placeholder="New App Password (min 6 chars) *"
+                aria-label="New App Password"
                 class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
-              <input id="app-pw-confirm" type="password" required autocomplete="new-password" placeholder="Confirm new app password *"
-                aria-label="Confirm new app password"
+              <input id="app-pw-confirm" type="password" required autocomplete="new-password" placeholder="Confirm New App Password *"
+                aria-label="Confirm New App Password"
                 class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
               <div id="app-pw-err" class="hidden p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold"></div>
               <div class="flex justify-end pt-0.5">
                 <button id="btn-save-app-pw" type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5">
                   ${icon('key', 'w-3.5 h-3.5')} Change App Password
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- 2. System Admin Password (authorises App Password changes & Archive Permanent Delete) -->
+          <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-rose-200/70 dark:border-rose-900/60 space-y-3 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="text-xs font-extrabold uppercase tracking-wider text-rose-600 dark:text-rose-400 inline-flex items-center gap-1.5">
+                ${icon('shield', 'w-3.5 h-3.5')} System Admin Password
+              </span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${(settings.system_admin_password_set ?? settings.archive_password_set) ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">
+                ${(settings.system_admin_password_set ?? settings.archive_password_set) ? '● Password Set' : '○ Not Set Yet'}
+              </span>
+            </div>
+            <p class="text-[11px] text-slate-500 dark:text-neutral-400 leading-relaxed">
+              Separate admin password required to <strong>authorise changing the App Password</strong> and to <strong>permanently delete forms from the Archive</strong>.
+            </p>
+            <form id="sysadmin-pw-form" class="space-y-2.5">
+              ${(settings.system_admin_password_set ?? settings.archive_password_set) ? `
+                <input id="sysadmin-pw-current" type="password" required autocomplete="off" placeholder="Current System Admin Password *"
+                  aria-label="Current System Admin Password"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+              ` : ''}
+              <input id="sysadmin-pw-new" type="password" required autocomplete="new-password" placeholder="${(settings.system_admin_password_set ?? settings.archive_password_set) ? 'New System Admin Password (min 6 chars) *' : 'Set System Admin Password (min 6 chars) *'}"
+                aria-label="New System Admin Password"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+              <input id="sysadmin-pw-confirm" type="password" required autocomplete="new-password" placeholder="Confirm System Admin Password *"
+                aria-label="Confirm System Admin Password"
+                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+              <div id="sysadmin-pw-err" class="hidden p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold"></div>
+              <div class="flex justify-end pt-0.5">
+                <button id="btn-save-sysadmin-pw" type="submit" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5">
+                  ${icon('shield', 'w-3.5 h-3.5')} ${(settings.system_admin_password_set ?? settings.archive_password_set) ? 'Update System Admin Password' : 'Set System Admin Password'}
                 </button>
               </div>
             </form>
@@ -330,41 +369,75 @@ export async function renderSettingsView(container) {
 
   document.getElementById('app-pw-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const curEl = document.getElementById('app-pw-current');
+    const sysEl = document.getElementById('app-pw-sysadmin');
     const newEl = document.getElementById('app-pw-new');
     const confEl = document.getElementById('app-pw-confirm');
     const errEl = document.getElementById('app-pw-err');
-    const cur = curEl?.value || '';
+    const sysAdminPw = sysEl?.value || '';
     const next = newEl?.value || '';
     const conf = confEl?.value || '';
     if (errEl) errEl.classList.add('hidden');
-    if (!cur) {
-      if (errEl) { errEl.textContent = 'Enter your current app password.'; errEl.classList.remove('hidden'); }
+    if (!sysAdminPw) {
+      if (errEl) { errEl.textContent = 'Enter the System Admin Password to authorise this change.'; errEl.classList.remove('hidden'); }
       return;
     }
     if (next.length < 6) {
-      if (errEl) { errEl.textContent = 'New password must be at least 6 characters.'; errEl.classList.remove('hidden'); }
+      if (errEl) { errEl.textContent = 'New App Password must be at least 6 characters.'; errEl.classList.remove('hidden'); }
       return;
     }
     if (next !== conf) {
-      if (errEl) { errEl.textContent = 'New passwords do not match.'; errEl.classList.remove('hidden'); }
+      if (errEl) { errEl.textContent = 'New App Passwords do not match.'; errEl.classList.remove('hidden'); }
       return;
     }
     const btn = document.getElementById('btn-save-app-pw');
     btn.disabled = true;
     const r = await apiRequest('/api/admin/app-password', {
       method: 'POST',
+      body: { system_admin_password: sysAdminPw, new_password: next }
+    });
+    btn.disabled = false;
+    if (r.ok) {
+      if (sysEl) sysEl.value = '';
+      if (newEl) newEl.value = '';
+      if (confEl) confEl.value = '';
+      showToast('App Password updated. Staff will use the new password on their next sign-in.', 'success', 5000);
+    } else {
+      if (errEl) { errEl.textContent = r.error || 'Could not update App Password.'; errEl.classList.remove('hidden'); }
+      showToast(r.error || 'Could not update App Password.', 'error');
+    }
+  });
+
+  document.getElementById('sysadmin-pw-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const curEl = document.getElementById('sysadmin-pw-current');
+    const newEl = document.getElementById('sysadmin-pw-new');
+    const confEl = document.getElementById('sysadmin-pw-confirm');
+    const errEl = document.getElementById('sysadmin-pw-err');
+    const cur = curEl?.value || '';
+    const next = newEl?.value || '';
+    const conf = confEl?.value || '';
+    if (errEl) errEl.classList.add('hidden');
+    if (next.length < 6) {
+      if (errEl) { errEl.textContent = 'System Admin Password must be at least 6 characters.'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    if (next !== conf) {
+      if (errEl) { errEl.textContent = 'System Admin Passwords do not match.'; errEl.classList.remove('hidden'); }
+      return;
+    }
+    const btn = document.getElementById('btn-save-sysadmin-pw');
+    btn.disabled = true;
+    const r = await apiRequest('/api/admin/system-admin-password', {
+      method: 'POST',
       body: { current_password: cur, new_password: next }
     });
     btn.disabled = false;
     if (r.ok) {
-      if (curEl) curEl.value = '';
-      if (newEl) newEl.value = '';
-      if (confEl) confEl.value = '';
-      showToast('App password updated. Use your new password for login, archive deletion, and future password changes.', 'success', 5000);
+      showToast('System Admin Password saved.', 'success');
+      renderSettingsView(container);
     } else {
-      if (errEl) { errEl.textContent = r.error || 'Could not update app password.'; errEl.classList.remove('hidden'); }
-      showToast(r.error || 'Could not update app password.', 'error');
+      if (errEl) { errEl.textContent = r.error || 'Could not save System Admin Password.'; errEl.classList.remove('hidden'); }
+      showToast(r.error || 'Could not save System Admin Password.', 'error');
     }
   });
 

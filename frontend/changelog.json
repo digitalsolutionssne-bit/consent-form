@@ -1,6 +1,18 @@
 {
-  "latestVersion": "2026.12.31-4",
+  "latestVersion": "2026.12.31-5",
   "releases": [
+    {
+      "version": "2026.12.31-5",
+      "date": "31 Dec 2026",
+      "headline": "Separate App Password & System Admin Password",
+      "intro": "Everyday sign-in stays simple with a password-only App Password, while sensitive changes are protected by a separate System Admin Password.",
+      "items": [
+        {
+          "title": "Two-Password Protection (App Password + System Admin Password)",
+          "summary": "General users sign in with only the App Password (no email needed). A separate System Admin Password is now used under Settings to authorise changing the App Password and under Archive to authorise permanently deleting archived forms."
+        }
+      ]
+    },
     {
       "version": "2026.12.31-4",
       "date": "31 Dec 2026",
