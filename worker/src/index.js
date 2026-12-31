@@ -369,6 +369,7 @@ async function ensureBootstrapAdmin(env) {
      VALUES (?, ?, ?, 'admin', 'Administration', '[]', ?, 1, ?, ?)`
   ).bind(genId('usr'), adminEmail, 'School Admin', pwHash, ts, ts).run();
 
+  await setSetting(env, 'app_password_hash', pwHash);
   await setSetting(env, 'school_name', env.SCHOOL_NAME || 'Consent Form Platform');
 }
 
@@ -2764,16 +2765,19 @@ async function handleApi(request, env, ctx) {
     return issueSessionResponse(user, request, env);
   }
 
-  // Auth: Email + Password (PBKDF2-SHA256)
+  // Auth: Unified App Password (PBKDF2-SHA256, password-only)
   if (path === '/api/auth/login' && method === 'POST') {
     const body = await request.json().catch(() => ({}));
-    const email = String(body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
-    if (!email || !password) return jsonResp({ ok: false, error: 'Email and password are required' }, 400, request, env);
+    if (!password) return jsonResp({ ok: false, error: 'Password is required' }, 400, request, env);
 
-    const user = await env.DB.prepare('SELECT * FROM users WHERE LOWER(email) = ? AND active = 1').bind(email).first();
-    if (!user || !(await verifyPassword(password, user.password_hash))) {
-      return jsonResp({ ok: false, error: 'Invalid email or password' }, 401, request, env);
+    const appPwHash = await getAppPasswordHash(env);
+    if (!appPwHash || !(await verifyPassword(password, appPwHash))) {
+      return jsonResp({ ok: false, error: 'Invalid password' }, 401, request, env);
+    }
+    const user = await getPrimaryAdminUser(env);
+    if (!user) {
+      return jsonResp({ ok: false, error: 'No active admin account found' }, 500, request, env);
     }
     return issueSessionResponse(user, request, env);
   }
