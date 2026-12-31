@@ -1,20 +1,20 @@
-name = "consent-form-dev"
+name = "consent-form"
 main = "src/index.js"
 compatibility_date = "2026-01-01"
 workers_dev = true
 
 [vars]
-APP_ENV = "Dev"
+APP_ENV = "Prod"
 SCHOOL_NAME = "Consent Form Platform"
 BOOTSTRAP_ADMIN_EMAIL = "digitalsolutionssne@gmail.com"
-PRIMARY_ORIGIN = "https://consent-form-dev.ai.studio"
-SECONDARY_ORIGIN = "https://digitalsolutionssne-bit.github.io/consent-form-dev"
-GAS_URL = "https://script.google.com/macros/s/AKfycbwdkgLnUfldUX0MG7Ig089-4myFQdTxibVFMhQ2uJsM0yFo_qDxi_6AqsqRQXOim4or/exec"
+PRIMARY_ORIGIN = "https://consent-form.ai.studio"
+SECONDARY_ORIGIN = "https://digitalsolutionssne-bit.github.io/consent-form"
+GAS_URL = "https://script.google.com/macros/s/AKfycbzAitmUHJbBWpwwQVlJWZMQS6BUVbiWT7KNEls9ZlKQwcnx5yEcpDT8no3n6zuS7RGQ/exec"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "consent-form-dev-db"
-database_id = "9fe95ef8-892d-4f25-8c2a-251012a03217"
+database_name = "consent-form-prod-db"
+database_id = "56381c17-06fa-4b51-92bd-691f6f2cdf4b"
 
 [triggers]
 crons = ["* * * * *"]

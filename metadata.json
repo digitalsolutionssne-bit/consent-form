@@ -1,5 +1,5 @@
 {
-  "name": "Consent Form Platform (Dev)",
+  "name": "Consent Form Platform",
   "description": "Zero-cost school WhatsApp consent form platform with one-question-at-a-time caregiver flows, live dashboard, Cloudflare Worker + D1 hot path, and Google Drive/Sheets async mirror.",
   "requestFramePermissions": [],
   "majorCapabilities": [

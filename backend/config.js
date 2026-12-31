@@ -1,4 +1,4 @@
-const APP_ENV = "Dev"; // "Dev" in consent-form-dev repo, "Prod" in consent-form repo
+const APP_ENV = "Prod"; // "Dev" in consent-form-dev repo, "Prod" in consent-form repo
 const APP_VERSION = "1.0.0"; // Auto-stamped with git SHA during deployment
 
 const CONFIG = {
