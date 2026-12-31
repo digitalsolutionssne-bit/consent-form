@@ -1790,7 +1790,7 @@ export async function renderArchiveView(container) {
       <div class="flex items-start gap-2.5 text-slate-600 dark:text-neutral-300">
         <span class="mt-0.5 text-amber-500 shrink-0">${icon('archive', 'w-4 h-4')}</span>
         <span class="leading-relaxed">
-          Deleted forms are stored safely here and can be <strong>restored</strong> anytime.${isAdmin ? ' Enter the <strong>App Password</strong> to permanently erase a form from the Archive.' : ' Only a School Admin can permanently delete archived forms.'}
+          Deleted forms are stored safely here and can be <strong>restored</strong> anytime.${isAdmin ? ' Only an <strong>Admin</strong> with the separate Permanent Delete Password can erase a form permanently.' : ' Only a School Admin can permanently delete archived forms.'}
         </span>
       </div>
       <div class="relative sm:w-60 shrink-0">
@@ -1807,6 +1807,29 @@ export async function renderArchiveView(container) {
 
   function openPermanentDeleteModal(formObj) {
     if (!isAdmin) return;
+    if (!archivePasswordSet) {
+      openCustomModal({
+        id: 'archivePwNeededModal',
+        title: 'Set Permanent Delete Password First',
+        maxWidth: 'max-w-md',
+        bodyHtml: `
+          <div class="space-y-3 text-xs text-slate-600 dark:text-neutral-300 leading-relaxed">
+            <div class="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 flex items-start gap-2">
+              <span class="mt-0.5 shrink-0">${icon('key', 'w-4 h-4')}</span>
+              <span>For extra safety, permanently deleting an archived form requires a separate <strong>Admin Permanent Delete Password</strong>.</span>
+            </div>
+            <p>Set this password once under <strong>Settings → Archive Permanent Delete Password</strong>, then return here to delete permanently.</p>
+          </div>
+        `,
+        footerHtml: `
+          <button type="button" data-close-modal class="px-3.5 py-2 rounded-xl border border-slate-300 dark:border-neutral-700 text-xs font-semibold">Cancel</button>
+          <a href="#/settings" data-close-modal class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold inline-flex items-center gap-1.5">
+            ${icon('key', 'w-3.5 h-3.5')} Go to Settings
+          </a>
+        `
+      });
+      return;
+    }
 
     openCustomModal({
       id: 'permanentDeleteModal',
@@ -1819,8 +1842,8 @@ export async function renderArchiveView(container) {
             <p class="leading-relaxed">Permanently deleting <strong>"${escapeHtml(formObj.title)}"</strong> (${escapeHtml(formObj.short_code)}) will erase the form and all ${Number(formObj.stats?.total || 0)} caregiver response record(s) from the platform.</p>
           </div>
           <div>
-            <label for="perm-del-pw" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">App Password *</label>
-            <input id="perm-del-pw" type="password" autocomplete="current-password" placeholder="Enter app password"
+            <label for="perm-del-pw" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1.5">Admin Permanent Delete Password *</label>
+            <input id="perm-del-pw" type="password" autocomplete="off" placeholder="Enter permanent delete password"
               class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-neutral-700 bg-slate-50 dark:bg-black text-xs focus:outline-none focus:ring-2 focus:ring-rose-500" />
           </div>
           <div id="perm-del-err" class="hidden p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold"></div>
@@ -1841,7 +1864,7 @@ export async function renderArchiveView(container) {
         async function runDelete() {
           const password = pwInput?.value || '';
           if (!password) {
-            errEl.textContent = 'Please enter the App Password.';
+            errEl.textContent = 'Please enter the Permanent Delete Password.';
             errEl.classList.remove('hidden');
             return;
           }

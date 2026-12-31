@@ -256,33 +256,31 @@ export async function renderSettingsView(container) {
         </div>
 
         ${isAdmin ? `
-          <!-- Unified App Password (Sign-In, Archive Permanent Delete & Password Changes) -->
-          <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-slate-200/80 dark:border-neutral-800 space-y-3 text-xs">
+          <!-- Admin-Only Archive Permanent Delete Password -->
+          <div class="p-4 sm:p-5 rounded-2xl bg-white dark:bg-neutral-950 border border-rose-200/70 dark:border-rose-900/60 space-y-3 text-xs">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <span class="text-xs font-extrabold uppercase tracking-wider text-slate-600 dark:text-neutral-300 inline-flex items-center gap-1.5">
-                ${icon('key', 'w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400')} App Password
+              <span class="text-xs font-extrabold uppercase tracking-wider text-rose-600 dark:text-rose-400 inline-flex items-center gap-1.5">
+                ${icon('key', 'w-3.5 h-3.5')} Archive Permanent Delete Password
               </span>
-              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300">
-                ● Active
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${settings.archive_password_set ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300' : 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'}">
+                ${settings.archive_password_set ? '● Password Set' : '○ Not Set Yet'}
               </span>
             </div>
             <p class="text-[11px] text-slate-500 dark:text-neutral-400 leading-relaxed">
-              This single password is used to <strong>sign in to the app</strong>, <strong>permanently delete forms from the Archive</strong>, and <strong>change the app password</strong>.
+              Separate admin-only password required before an archived form can be permanently deleted. Teachers cannot view or use this password.
             </p>
-            <form id="app-pw-form" class="space-y-2.5">
-              <input id="app-pw-current" type="password" required autocomplete="current-password" placeholder="Current app password *"
-                aria-label="Current app password"
+            <form id="archive-pw-form" class="space-y-2.5">
+              ${settings.archive_password_set ? `
+                <input id="arch-pw-current" type="password" autocomplete="off" placeholder="Current permanent delete password *"
+                  class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
+              ` : ''}
+              <input id="arch-pw-new" type="password" autocomplete="new-password" placeholder="${settings.archive_password_set ? 'New permanent delete password (min 6 chars) *' : 'Set permanent delete password (min 6 chars) *'}"
                 class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
-              <input id="app-pw-new" type="password" required autocomplete="new-password" placeholder="New app password (min 6 chars) *"
-                aria-label="New app password"
+              <input id="arch-pw-confirm" type="password" autocomplete="new-password" placeholder="Confirm permanent delete password *"
                 class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
-              <input id="app-pw-confirm" type="password" required autocomplete="new-password" placeholder="Confirm new app password *"
-                aria-label="Confirm new app password"
-                class="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-neutral-700 bg-slate-50 dark:bg-black" />
-              <div id="app-pw-err" class="hidden p-2.5 rounded-xl bg-rose-50 dark:bg-rose-950/60 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-[11px] font-bold"></div>
               <div class="flex justify-end pt-0.5">
-                <button id="btn-save-app-pw" type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold inline-flex items-center gap-1.5">
-                  ${icon('key', 'w-3.5 h-3.5')} Change App Password
+                <button id="btn-save-archive-pw" type="submit" class="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold inline-flex items-center gap-1.5">
+                  ${icon('key', 'w-3.5 h-3.5')} ${settings.archive_password_set ? 'Update Password' : 'Set Password'}
                 </button>
               </div>
             </form>
@@ -328,43 +326,25 @@ export async function renderSettingsView(container) {
     openChangelogModal({ force: true });
   });
 
-  document.getElementById('app-pw-form')?.addEventListener('submit', async (e) => {
+  document.getElementById('archive-pw-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
-    const curEl = document.getElementById('app-pw-current');
-    const newEl = document.getElementById('app-pw-new');
-    const confEl = document.getElementById('app-pw-confirm');
-    const errEl = document.getElementById('app-pw-err');
-    const cur = curEl?.value || '';
-    const next = newEl?.value || '';
-    const conf = confEl?.value || '';
-    if (errEl) errEl.classList.add('hidden');
-    if (!cur) {
-      if (errEl) { errEl.textContent = 'Enter your current app password.'; errEl.classList.remove('hidden'); }
-      return;
-    }
-    if (next.length < 6) {
-      if (errEl) { errEl.textContent = 'New password must be at least 6 characters.'; errEl.classList.remove('hidden'); }
-      return;
-    }
-    if (next !== conf) {
-      if (errEl) { errEl.textContent = 'New passwords do not match.'; errEl.classList.remove('hidden'); }
-      return;
-    }
-    const btn = document.getElementById('btn-save-app-pw');
+    const cur = document.getElementById('arch-pw-current')?.value || '';
+    const next = document.getElementById('arch-pw-new')?.value || '';
+    const conf = document.getElementById('arch-pw-confirm')?.value || '';
+    if (next.length < 6) { showToast('Password must be at least 6 characters.', 'warning'); return; }
+    if (next !== conf) { showToast('Passwords do not match.', 'warning'); return; }
+    const btn = document.getElementById('btn-save-archive-pw');
     btn.disabled = true;
-    const r = await apiRequest('/api/admin/app-password', {
+    const r = await apiRequest('/api/admin/archive-password', {
       method: 'POST',
       body: { current_password: cur, new_password: next }
     });
     btn.disabled = false;
     if (r.ok) {
-      if (curEl) curEl.value = '';
-      if (newEl) newEl.value = '';
-      if (confEl) confEl.value = '';
-      showToast('App password updated. Use your new password for login, archive deletion, and future password changes.', 'success', 5000);
+      showToast('Archive Permanent Delete Password saved.', 'success');
+      renderSettingsView(container);
     } else {
-      if (errEl) { errEl.textContent = r.error || 'Could not update app password.'; errEl.classList.remove('hidden'); }
-      showToast(r.error || 'Could not update app password.', 'error');
+      showToast(r.error || 'Could not save password', 'error');
     }
   });
 
