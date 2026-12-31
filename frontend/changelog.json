@@ -1,6 +1,18 @@
 {
-  "latestVersion": "2026.12.31-2",
+  "latestVersion": "2026.12.31-3",
   "releases": [
+    {
+      "version": "2026.12.31-3",
+      "date": "31 Dec 2026",
+      "headline": "Caregivers Can Now View Previously Submitted Forms in WhatsApp",
+      "intro": "Parents can quickly look up and review their past consent submissions right inside WhatsApp.",
+      "items": [
+        {
+          "title": "Past Submitted Forms Button & Receipt Viewer",
+          "summary": "After a caregiver submits a form in WhatsApp, the confirmation message now includes a 'View Past Forms' button to list previous forms that were submitted (with search support via FIND <keyword>). Selecting any form displays the same full summary using the form's title, includes both the teacher's attached file and any files uploaded by the caregiver, and offers a quick option to edit if the form is still open."
+        }
+      ]
+    },
     {
       "version": "2026.12.31-2",
       "date": "31 Dec 2026",

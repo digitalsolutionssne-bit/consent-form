@@ -818,10 +818,9 @@ function fillSkippedAnswersWithNA(questions, rawAnswers) {
   return filled;
 }
 
-function buildConfirmSummaryPayload(toPhone, form, studentName, session, questions, answers) {
-  const to = toPhone.replace(/^\+/, '');
+function buildConsentSummaryLines(questions, answers) {
   const applicableIds = new Set(getApplicableQuestions(questions, answers).map((q) => q.id));
-  const lines = questions.map((q, i) => {
+  return questions.map((q, i) => {
     const a = answers[q.id];
     const isSkipped = !applicableIds.has(q.id) || a === undefined || a === null || a === '' || (typeof a === 'object' && a.skipped);
     const label = q.shortLabel || q.prompt.slice(0, 36);
@@ -831,6 +830,11 @@ function buildConfirmSummaryPayload(toPhone, form, studentName, session, questio
     const valStr = typeof a === 'object' ? (a.label || a.fileName || a.text || '') : String(a);
     return `✅ ${i + 1}. *${label}:* ${valStr}`;
   });
+}
+
+function buildConfirmSummaryPayload(toPhone, form, studentName, session, questions, answers) {
+  const to = toPhone.replace(/^\+/, '');
+  const lines = buildConsentSummaryLines(questions, answers);
   const bodyText =
     `📋 *Please Review Your Consent (${questions.length}/${questions.length})*\n` +
     `*${form.title}* (${form.sender_label})\n` +
@@ -851,6 +855,198 @@ function buildConfirmSummaryPayload(toPhone, form, studentName, session, questio
         ]
       }
     }
+  };
+}
+
+function formatSgtShortDate(epochSec) {
+  if (!epochSec) return '';
+  try {
+    return new Date(Number(epochSec) * 1000).toLocaleDateString('en-SG', {
+      timeZone: 'Asia/Singapore',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
+  } catch {
+    return '';
+  }
+}
+
+function formatSgtShortDateTime(epochSec) {
+  if (!epochSec) return '';
+  try {
+    return new Date(Number(epochSec) * 1000).toLocaleString('en-SG', {
+      timeZone: 'Asia/Singapore',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true
+    });
+  } catch {
+    return '';
+  }
+}
+
+async function sendPastSubmittedFormsList(env, caregiverPhone, offset = 0, searchKeyword = '') {
+  const to = caregiverPhone.replace(/^\+/, '');
+  const kw = String(searchKeyword || '').trim().toLowerCase();
+  const { results: allRows } = await env.DB.prepare(
+    `SELECT s.id, s.status, s.confirmed_at, s.updated_at,
+            f.title AS form_title, f.short_code, st.full_name AS student_name
+     FROM sessions s
+     JOIN forms f ON f.id = s.form_id
+     JOIN students st ON st.id = s.student_id
+     WHERE s.caregiver_phone = ? AND s.status IN ('completed', 'declined')
+     ORDER BY COALESCE(s.confirmed_at, s.updated_at) DESC`
+  ).bind(caregiverPhone).all();
+
+  let rows = allRows || [];
+  if (kw) {
+    rows = rows.filter((r) =>
+      `${r.form_title || ''} ${r.student_name || ''} ${r.short_code || ''}`.toLowerCase().includes(kw)
+    );
+  }
+
+  if (!rows.length) {
+    await sendWhatsAppMessage(env, {
+      to,
+      type: 'text',
+      text: {
+        body: kw
+          ? `ℹ️ No submitted forms matched "${searchKeyword}". Reply *HISTORY* to see all your submitted forms.`
+          : 'ℹ️ You have not submitted any consent forms yet.'
+      }
+    });
+    return;
+  }
+
+  const start = Math.max(0, Number(offset || 0));
+  const hasMore = rows.length > start + 10;
+  const pageLimit = hasMore ? 9 : 10;
+  const pageRows = rows.slice(start, start + pageLimit);
+
+  const listRows = pageRows.map((r) => {
+    const statusLabel = r.status === 'declined' ? 'Declined' : 'Completed';
+    const dtStr = formatSgtShortDate(r.confirmed_at || r.updated_at);
+    const descParts = [r.student_name, statusLabel, dtStr].filter(Boolean);
+    return {
+      id: `cmd:view_past:${r.id}`,
+      title: String(r.form_title || 'Consent Form').slice(0, 24),
+      description: descParts.join(' • ').slice(0, 72)
+    };
+  });
+
+  if (hasMore) {
+    listRows.push({
+      id: `cmd:past_forms:${start + pageLimit}`,
+      title: 'More Forms →',
+      description: `Show next forms (${start + pageLimit + 1}–${Math.min(rows.length, start + pageLimit + 9)} of ${rows.length})`.slice(0, 72)
+    });
+  }
+
+  const headerLine = kw
+    ? `📋 *Submitted Forms matching "${searchKeyword}"*`
+    : '📋 *Previously Submitted Forms*';
+  const countLine = rows.length > 10
+    ? `\nShowing ${start + 1}–${start + pageRows.length} of ${rows.length}.`
+    : '';
+  const searchHint = rows.length > 3
+    ? '\n\n_Tip: Reply *FIND <name>* to search (e.g. FIND Excursion)._'
+    : '';
+
+  await sendWhatsAppMessage(env, {
+    to,
+    type: 'interactive',
+    interactive: {
+      type: 'list',
+      body: { text: `${headerLine}${countLine}\nTap a form below to view your submitted response.${searchHint}`.slice(0, 1020) },
+      action: {
+        button: 'Select Form',
+        sections: [{
+          title: 'Submitted Forms',
+          rows: listRows
+        }]
+      }
+    }
+  });
+}
+
+function extractPastFormFiles(row, questions, answers) {
+  const teacherFile = (row.drive_file_url || row.drive_file_id || row.wa_media_id)
+    ? {
+        name: row.drive_file_name || `${row.title || 'Form'} (Reference)`,
+        url: row.drive_file_url || ''
+      }
+    : null;
+
+  const caregiverFiles = [];
+  for (let i = 0; i < questions.length; i++) {
+    const q = questions[i];
+    const a = answers[q.id];
+    if (a && typeof a === 'object' && !a.skipped && (a.driveFileUrl || a.driveFileId)) {
+      caregiverFiles.push({
+        label: q.shortLabel || q.prompt.slice(0, 32),
+        name: a.label || a.fileName || `Upload Q${i + 1}`,
+        url: a.driveFileUrl || ''
+      });
+    }
+  }
+  return { teacherFile, caregiverFiles };
+}
+
+function buildPastFormFilesText(row, questions, answers) {
+  const { teacherFile, caregiverFiles } = extractPastFormFiles(row, questions, answers);
+  const lines = [];
+  if (teacherFile) {
+    lines.push(`• *School Attachment:* ${teacherFile.name}${teacherFile.url ? `\n  ${teacherFile.url}` : ''}`);
+  }
+  for (const f of caregiverFiles) {
+    lines.push(`• *Your Upload (${f.label}):* ${f.name}${f.url ? `\n  ${f.url}` : ''}`);
+  }
+  return lines.length ? `📎 *Attached Files*\n${lines.join('\n')}` : '';
+}
+
+function buildPastFormViewPayload(toPhone, row) {
+  const to = toPhone.replace(/^\+/, '');
+  const questions = safeJsonParse(row.questions_json, []);
+  const answers = fillSkippedAnswersWithNA(questions, safeJsonParse(row.answers_json, {}));
+  const lines = buildConsentSummaryLines(questions, answers);
+  const filesText = buildPastFormFilesText(row, questions, answers);
+  const submittedStr = formatSgtShortDateTime(row.confirmed_at || row.updated_at);
+  const coreText =
+    `📋 *${row.title}*\n` +
+    `(${row.sender_label})\n` +
+    `Student: *${row.student_name}*\n` +
+    (submittedStr ? `Submitted: *${submittedStr}*\n\n` : '\n') +
+    lines.join('\n');
+  const footerText = row.form_status === 'active'
+    ? `\n\nTap *Edit Answers* if you need to update this form.`
+    : `\n\n_This form is closed for edits._`;
+
+  const withFiles = filesText ? `${coreText}\n\n${filesText}${footerText}` : `${coreText}${footerText}`;
+  const filesOverflow = Boolean(filesText && withFiles.length > 1020);
+  const bodyText = filesOverflow ? `${coreText}${footerText}` : withFiles;
+
+  const buttons = [
+    { type: 'reply', reply: { id: 'cmd:past_forms:0', title: 'View Past Forms' } }
+  ];
+  if (row.form_status === 'active') {
+    buttons.unshift({ type: 'reply', reply: { id: `cmd:edit:${row.id}`, title: 'Edit Answers' } });
+  }
+
+  return {
+    payload: {
+      to,
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: { text: bodyText.slice(0, 1020) },
+        action: { buttons }
+      }
+    },
+    filesOverflowText: filesOverflow ? filesText : ''
   };
 }
 
@@ -1616,7 +1812,55 @@ async function handleCaregiverInbound(env, caregiverPhone, wamid, msg) {
     return;
   }
 
-  // 3. Explicit command payloads (start / confirm / edit / doc)
+  // 3. Explicit command payloads (past forms / view past / start / confirm / edit / doc)
+  if (buttonPayload.startsWith('cmd:past_forms:') || ['HISTORY', 'PAST FORMS', 'MY FORMS'].includes(upperText)) {
+    const offset = buttonPayload.startsWith('cmd:past_forms:')
+      ? Math.max(0, Number(buttonPayload.slice('cmd:past_forms:'.length)) || 0)
+      : 0;
+    await sendPastSubmittedFormsList(env, caregiverPhone, offset, '');
+    return;
+  }
+
+  if (upperText.startsWith('FIND ') && textBody.slice(5).trim()) {
+    await sendPastSubmittedFormsList(env, caregiverPhone, 0, textBody.slice(5).trim());
+    return;
+  }
+
+  if (buttonPayload.startsWith('cmd:view_past:')) {
+    const sid = buttonPayload.slice('cmd:view_past:'.length);
+    const sRow = await env.DB.prepare(
+      `SELECT s.*, st.full_name AS student_name,
+              f.status AS form_status, f.title, f.sender_label, f.questions_json,
+              f.wa_media_id, f.wa_media_uploaded_at, f.drive_file_id, f.drive_file_url,
+              f.drive_file_name, f.drive_file_mime
+       FROM sessions s
+       JOIN students st ON st.id = s.student_id
+       JOIN forms f ON f.id = s.form_id
+       WHERE s.id = ? AND s.caregiver_phone = ? AND s.status IN ('completed', 'declined')`
+    ).bind(sid, caregiverPhone).first();
+    if (!sRow) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: 'ℹ️ Could not find that submitted form record.' }
+      });
+      return;
+    }
+    const { payload, filesOverflowText } = buildPastFormViewPayload(caregiverPhone, sRow);
+    await sendWhatsAppMessage(env, payload);
+    if (filesOverflowText) {
+      await sendWhatsAppMessage(env, {
+        to: caregiverPhone.replace(/^\+/, ''),
+        type: 'text',
+        text: { body: filesOverflowText.slice(0, 4000) }
+      });
+    }
+    if (sRow.wa_media_id || sRow.drive_file_id || sRow.drive_file_url) {
+      await sendReferenceDocIfPresent(env, caregiverPhone, { ...sRow, id: sRow.form_id });
+    }
+    return;
+  }
+
   if (buttonPayload.startsWith('cmd:start:')) {
     const sid = buttonPayload.slice('cmd:start:'.length);
     const sRow = await env.DB.prepare('SELECT current_q_idx FROM sessions WHERE id = ?').bind(sid).first();
@@ -2117,9 +2361,23 @@ async function finalizeSession(env, sessionId, caregiverPhone, wamid) {
   if (caregiverPhone) {
     await sendWhatsAppMessage(env, {
       to: caregiverPhone.replace(/^\+/, ''),
-      type: 'text',
-      text: {
-        body: `✅ *Thank you! Your response has been recorded.*\nForm: *${session.title}*\nStudent: *${session.student_name}*\nStatus: *${finalStatus.toUpperCase()}*\nRef: \`${session.id}\``
+      type: 'interactive',
+      interactive: {
+        type: 'button',
+        body: {
+          text:
+            `✅ *Thank you! Your response has been recorded.*\n` +
+            `Form: *${session.title}*\n` +
+            `Student: *${session.student_name}*\n` +
+            `Status: *${finalStatus.toUpperCase()}*\n` +
+            `Ref: \`${session.id}\`\n\n` +
+            `Tap below to list previous forms that were submitted.`
+        },
+        action: {
+          buttons: [
+            { type: 'reply', reply: { id: 'cmd:past_forms:0', title: 'View Past Forms' } }
+          ]
+        }
       }
     });
     await promptNextQueuedFormIfAny(env, caregiverPhone);
