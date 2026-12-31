@@ -9,7 +9,12 @@
       "items": [
         {
           "title": "Password-Only Sign-In & Change Password in Settings",
-          "summary": "You no longer need to type an email address to sign in — just enter the App Password. You can change the App Password anytime under Settings → App Password, and the same password is now used to sign in, permanently delete archived forms, and approve password changes."
+          "summary": "You no longer need to type an email address to sign in — just enter the App Password. You can change the App Password anytime under Settings → App Password, and the same password is now used to sign in, permanently delete archived forms, and approve password changes.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-31-app-pw-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-31-app-pw-mobile.mp4",
+            "caption": "Signing in with only the App Password, changing it in Settings, and using it in the Archive"
+          }
         }
       ]
     },
