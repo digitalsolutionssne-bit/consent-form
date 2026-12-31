@@ -1,6 +1,35 @@
 {
-  "latestVersion": "2026.12.31-3",
+  "latestVersion": "2026.12.31-5",
   "releases": [
+    {
+      "version": "2026.12.31-5",
+      "date": "31 Dec 2026",
+      "headline": "Separate App Password & System Admin Password",
+      "intro": "Everyday sign-in stays simple with a password-only App Password, while sensitive changes are protected by a separate System Admin Password.",
+      "items": [
+        {
+          "title": "Two-Password Protection (App Password + System Admin Password)",
+          "summary": "General users sign in with only the App Password (no email needed). A separate System Admin Password is now used under Settings to authorise changing the App Password and under Archive to authorise permanently deleting archived forms."
+        }
+      ]
+    },
+    {
+      "version": "2026.12.31-4",
+      "date": "31 Dec 2026",
+      "headline": "Simpler Password-Only Login & Unified App Password",
+      "intro": "Signing in and managing your password is now faster and uses one single password everywhere.",
+      "items": [
+        {
+          "title": "Password-Only Sign-In & Change Password in Settings",
+          "summary": "You no longer need to type an email address to sign in — just enter the App Password. You can change the App Password anytime under Settings → App Password, and the same password is now used to sign in, permanently delete archived forms, and approve password changes.",
+          "video": {
+            "desktop": "./media/changelog/v2026-12-31-app-pw-desktop.mp4",
+            "mobile": "./media/changelog/v2026-12-31-app-pw-mobile.mp4",
+            "caption": "Signing in with only the App Password, changing it in Settings, and using it in the Archive"
+          }
+        }
+      ]
+    },
     {
       "version": "2026.12.31-3",
       "date": "31 Dec 2026",

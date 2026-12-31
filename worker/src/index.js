@@ -313,8 +313,47 @@ async function getAllSettings(env) {
     gas_spreadsheet_url: map.gas_spreadsheet_url || '',
     gas_last_sync_at: map.gas_last_sync_at || '',
     wa_configured: Boolean(env.WA_PHONE_NUMBER_ID && env.WA_ACCESS_TOKEN),
-    archive_password_set: Boolean(map.archive_delete_password_hash)
+    system_admin_password_set: Boolean(map.system_admin_password_hash || map.archive_delete_password_hash || env.SYSTEM_ADMIN_PASSWORD),
+    archive_password_set: Boolean(map.system_admin_password_hash || map.archive_delete_password_hash || env.SYSTEM_ADMIN_PASSWORD),
+    app_password_set: true
   };
+}
+
+async function getPrimaryAdminUser(env) {
+  return env.DB.prepare(
+    `SELECT * FROM users WHERE active = 1 ORDER BY CASE WHEN role = 'admin' THEN 0 ELSE 1 END, created_at ASC LIMIT 1`
+  ).first();
+}
+
+async function getAppPasswordHash(env) {
+  const existing = await getSetting(env, 'app_password_hash', '');
+  if (existing) return existing;
+  const admin = await getPrimaryAdminUser(env);
+  if (admin && admin.password_hash) {
+    await setSetting(env, 'app_password_hash', admin.password_hash);
+    return admin.password_hash;
+  }
+  const fallbackPass = env.BOOTSTRAP_ADMIN_PASSWORD || 'ConsentAdmin2026!';
+  const pwHash = await hashPassword(fallbackPass);
+  await setSetting(env, 'app_password_hash', pwHash);
+  return pwHash;
+}
+
+async function getSystemAdminPasswordHash(env) {
+  const existing = await getSetting(env, 'system_admin_password_hash', '');
+  if (existing) return existing;
+  const legacy = await getSetting(env, 'archive_delete_password_hash', '');
+  if (legacy) {
+    await setSetting(env, 'system_admin_password_hash', legacy);
+    await deleteSetting(env, 'archive_delete_password_hash');
+    return legacy;
+  }
+  if (env.SYSTEM_ADMIN_PASSWORD) {
+    const pwHash = await hashPassword(String(env.SYSTEM_ADMIN_PASSWORD));
+    await setSetting(env, 'system_admin_password_hash', pwHash);
+    return pwHash;
+  }
+  return '';
 }
 
 async function ensureBootstrapAdmin(env) {
@@ -3133,7 +3172,7 @@ async function handleApi(request, env, ctx) {
       metaMap[r.key.slice('form_archive_meta:'.length)] = safeJsonParse(r.value, {});
     }
 
-    const pwHash = await getSetting(env, 'archive_delete_password_hash', '');
+    const sysPwHash = await getSystemAdminPasswordHash(env);
     const enriched = (forms || []).map((f) => {
       const m = metaMap[f.id] || {};
       return {
@@ -3149,7 +3188,8 @@ async function handleApi(request, env, ctx) {
     return jsonResp({
       ok: true,
       forms: enriched,
-      archivePasswordSet: Boolean(pwHash)
+      systemAdminPasswordSet: Boolean(sysPwHash),
+      archivePasswordSet: Boolean(sysPwHash)
     }, 200, request, env);
   }
 
@@ -3432,19 +3472,19 @@ async function handleApi(request, env, ctx) {
     if (form.status !== 'archived') {
       return jsonResp({ ok: false, error: 'Only forms in the Archive can be permanently deleted.' }, 409, request, env);
     }
-    const pwHash = await getSetting(env, 'archive_delete_password_hash', '');
+    const pwHash = await getSystemAdminPasswordHash(env);
     if (!pwHash) {
-      return jsonResp({ ok: false, error: 'Permanent Delete Password is not set yet. Configure it under Settings first.' }, 400, request, env);
+      return jsonResp({ ok: false, error: 'System Admin Password is not set yet. Configure it under Settings first.' }, 400, request, env);
     }
     const body = await request.json().catch(() => ({}));
-    const supplied = String(body.password || body.archive_password || '');
+    const supplied = String(body.system_admin_password || body.password || body.archive_password || '');
     if (!supplied || !(await verifyPassword(supplied, pwHash))) {
       await recordAuditEvent(env, {
         form_id: formId,
         action: 'FORM_PERMANENT_DELETE_DENIED',
-        value_text: `By ${user.email}: invalid archive password for "${form.title}"`
+        value_text: `By ${user.email}: invalid System Admin Password for "${form.title}"`
       });
-      return jsonResp({ ok: false, error: 'Incorrect Permanent Delete Password.' }, 403, request, env);
+      return jsonResp({ ok: false, error: 'Incorrect System Admin Password.' }, 403, request, env);
     }
 
     await recordAuditEvent(env, {
@@ -3964,28 +4004,65 @@ async function handleApi(request, env, ctx) {
     return jsonResp({ ok: true, settings: await getAllSettings(env) }, 200, request, env);
   }
 
-  if (path === '/api/admin/archive-password' && method === 'POST') {
+  // Change general App Password (authorised by System Admin Password)
+  if (path === '/api/admin/app-password' && method === 'POST') {
+    if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
+    const body = await request.json().catch(() => ({}));
+    const newPw = String(body.new_password || '');
+    const sysAdminPw = String(body.system_admin_password || body.current_password || '');
+    const sysHash = await getSystemAdminPasswordHash(env);
+    if (!sysHash) {
+      return jsonResp({ ok: false, error: 'System Admin Password is not set yet. Set it under Settings → System Admin Password first.' }, 400, request, env);
+    }
+    if (!sysAdminPw) {
+      return jsonResp({ ok: false, error: 'Enter the System Admin Password to authorise changing the App Password.' }, 400, request, env);
+    }
+    if (newPw.length < 6) {
+      return jsonResp({ ok: false, error: 'New App Password must be at least 6 characters.' }, 400, request, env);
+    }
+    if (!(await verifyPassword(sysAdminPw, sysHash))) {
+      return jsonResp({ ok: false, error: 'Incorrect System Admin Password.' }, 403, request, env);
+    }
+    const nextHash = await hashPassword(newPw);
+    const ts = nowSec();
+    await setSetting(env, 'app_password_hash', nextHash);
+    const primaryAdmin = await getPrimaryAdminUser(env);
+    if (primaryAdmin) {
+      await env.DB.prepare('UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?')
+        .bind(nextHash, ts, primaryAdmin.id).run();
+    }
+    await recordAuditEvent(env, {
+      action: 'APP_PASSWORD_CHANGED',
+      value_text: `By ${user.email} (authorised with System Admin Password)`
+    });
+    return jsonResp({ ok: true, app_password_set: true }, 200, request, env);
+  }
+
+  // Set or change System Admin Password (used to authorise App Password changes & Archive permanent delete)
+  if ((path === '/api/admin/system-admin-password' || path === '/api/admin/archive-password') && method === 'POST') {
     if (user.role !== 'admin') return jsonResp({ ok: false, error: 'Admin role required' }, 403, request, env);
     const body = await request.json().catch(() => ({}));
     const newPw = String(body.new_password || '');
     const currentPw = String(body.current_password || '');
     if (newPw.length < 6) {
-      return jsonResp({ ok: false, error: 'Permanent Delete Password must be at least 6 characters.' }, 400, request, env);
+      return jsonResp({ ok: false, error: 'System Admin Password must be at least 6 characters.' }, 400, request, env);
     }
-    const existingHash = await getSetting(env, 'archive_delete_password_hash', '');
+    const existingHash = await getSystemAdminPasswordHash(env);
     if (existingHash && currentPw) {
-      const okCur = await verifyPassword(currentPw, existingHash);
-      if (!okCur) return jsonResp({ ok: false, error: 'Current Permanent Delete Password is incorrect.' }, 403, request, env);
+      if (!(await verifyPassword(currentPw, existingHash))) {
+        return jsonResp({ ok: false, error: 'Current System Admin Password is incorrect.' }, 403, request, env);
+      }
     } else if (existingHash && !currentPw) {
-      return jsonResp({ ok: false, error: 'Enter the current Permanent Delete Password to change it.' }, 400, request, env);
+      return jsonResp({ ok: false, error: 'Enter the current System Admin Password to change it.' }, 400, request, env);
     }
     const nextHash = await hashPassword(newPw);
-    await setSetting(env, 'archive_delete_password_hash', nextHash);
+    await setSetting(env, 'system_admin_password_hash', nextHash);
+    await deleteSetting(env, 'archive_delete_password_hash');
     await recordAuditEvent(env, {
-      action: existingHash ? 'ARCHIVE_PASSWORD_CHANGED' : 'ARCHIVE_PASSWORD_SET',
+      action: existingHash ? 'SYSTEM_ADMIN_PASSWORD_CHANGED' : 'SYSTEM_ADMIN_PASSWORD_SET',
       value_text: `By ${user.email}`
     });
-    return jsonResp({ ok: true, archive_password_set: true }, 200, request, env);
+    return jsonResp({ ok: true, system_admin_password_set: true, archive_password_set: true }, 200, request, env);
   }
 
   if (path === '/api/admin/fix-file-permissions' && method === 'POST') {
